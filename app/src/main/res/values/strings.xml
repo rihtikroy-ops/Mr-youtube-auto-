@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Mr YouTube Auto</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_pipeline">Pipeline</string>
+    <string name="nav_models">Models</string>
+    <string name="nav_history">History</string>
+    <string name="nav_guide">Setup</string>
+    <string name="cd_hero_banner">Liquid glass YouTube Shorts automation studio banner</string>
+    <string name="cd_tutorial_pipeline">Seven node sequential AI pipeline visual</string>
+    <string name="cd_thumbnail_preview">Thumbnail canvas compositor preview background</string>
+    <string name="cd_open_tutorial">Open interactive full tutorial</string>
+    <string name="cd_open_about">Open about app details</string>
+    <string name="cd_toggle_automation">Start or pause daily automation</string>
+    <string name="cd_close_tutorial">Close tutorial</string>
+    <string name="cd_info_button">Show step-by-step setup details</string>
+    <string name="action_connect_youtube">Connect YouTube</string>
+    <string name="action_download_models">Download Models</string>
+    <string name="action_start_automation">Start Daily Auto</string>
+    <string name="action_pause_automation">Pause Daily Auto</string>
+    <string name="action_run_now">Run Pipeline Now</string>
+    <string name="action_export_scripts">Export setup.sh</string>
+    <string name="action_import_oauth">Import client_secret.json</string>
+    <string name="action_copy_command">Copy Command</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Mr YouTube Auto",
+  "description": "Zero-paid-API local Android automation studio for daily YouTube Shorts in any custom niche with sequential on-device AI orchestration, liquid glass neon UI, Termux bridge, and Room analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
