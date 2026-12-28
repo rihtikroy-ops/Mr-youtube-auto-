@@ -12,6 +12,16 @@ import kotlinx.coroutines.flow.map
 
 private val Context.mrYouTubePrefs by preferencesDataStore(name = "mr_youtube_auto_prefs")
 
+enum class EngineMode(val label: String, val shortLabel: String) {
+    AUTO("Hybrid Auto (Inbuilt + Termux if online)", "Hybrid Auto"),
+    INBUILT("100% Inbuilt (No Termux Ever)", "Inbuilt Only"),
+    TERMUX("Termux Local AI Only", "Termux Only");
+
+    companion object {
+        fun fromName(name: String?): EngineMode = entries.firstOrNull { it.name == name } ?: AUTO
+    }
+}
+
 data class AutomationSettings(
     val tutorialCompleted: Boolean = false,
     val automationEnabled: Boolean = false,
@@ -27,11 +37,17 @@ data class AutomationSettings(
     val youtubeChannelTitle: String = "",
     val oauthClientId: String = "",
     val oauthClientSecret: String = "",
-    val oauthRedirectUri: String = "mryoutubeauto://oauth2callback",
+    val oauthClientType: String = "installed",
+    val oauthRedirectUri: String = "http://localhost:8787/oauth2callback",
     val oauthAccessToken: String = "",
     val oauthRefreshToken: String = "",
     val oauthTokenExpiryMillis: Long = 0L,
+    val pendingOAuthCodeVerifier: String = "",
+    val pendingOAuthState: String = "",
+    val lastCheckpointJson: String = "",
+    val lastCheckpointStage: String = "",
     val termuxBridgeUrl: String = "http://127.0.0.1:8787",
+    val engineMode: String = EngineMode.AUTO.name,
     val languageMode: String = "ENGLISH",
     val partTwoViewThreshold: Long = 5000L,
     val nextScheduledRunMillis: Long = 0L,
@@ -43,6 +59,10 @@ data class AutomationSettings(
         val niche = contentNiche.trim()
         return if (niche.isNotBlank()) "$niche youtube shorts viral" else "viral youtube shorts"
     }
+
+    fun resolvedEngineMode(): EngineMode = EngineMode.fromName(engineMode)
+
+    fun hasResumeCheckpoint(): Boolean = lastCheckpointJson.isNotBlank() && lastCheckpointStage.isNotBlank()
 }
 
 class AppPreferences(private val context: Context) {
@@ -62,11 +82,17 @@ class AppPreferences(private val context: Context) {
         val YT_CHANNEL_TITLE = stringPreferencesKey("yt_channel_title")
         val OAUTH_CLIENT_ID = stringPreferencesKey("oauth_client_id")
         val OAUTH_CLIENT_SECRET = stringPreferencesKey("oauth_client_secret")
+        val OAUTH_CLIENT_TYPE = stringPreferencesKey("oauth_client_type")
         val OAUTH_REDIRECT_URI = stringPreferencesKey("oauth_redirect_uri")
         val OAUTH_ACCESS_TOKEN = stringPreferencesKey("oauth_access_token")
         val OAUTH_REFRESH_TOKEN = stringPreferencesKey("oauth_refresh_token")
         val OAUTH_TOKEN_EXPIRY = longPreferencesKey("oauth_token_expiry")
+        val PENDING_OAUTH_VERIFIER = stringPreferencesKey("pending_oauth_verifier")
+        val PENDING_OAUTH_STATE = stringPreferencesKey("pending_oauth_state")
+        val LAST_CHECKPOINT_JSON = stringPreferencesKey("last_checkpoint_json")
+        val LAST_CHECKPOINT_STAGE = stringPreferencesKey("last_checkpoint_stage")
         val BRIDGE_URL = stringPreferencesKey("bridge_url")
+        val ENGINE_MODE = stringPreferencesKey("engine_mode")
         val LANGUAGE_MODE = stringPreferencesKey("language_mode")
         val PART_TWO_THRESHOLD = longPreferencesKey("part_two_threshold")
         val NEXT_SCHEDULED_MILLIS = longPreferencesKey("next_scheduled_millis")
@@ -89,11 +115,17 @@ class AppPreferences(private val context: Context) {
             youtubeChannelTitle = p[Keys.YT_CHANNEL_TITLE] ?: "",
             oauthClientId = p[Keys.OAUTH_CLIENT_ID] ?: "",
             oauthClientSecret = p[Keys.OAUTH_CLIENT_SECRET] ?: "",
-            oauthRedirectUri = p[Keys.OAUTH_REDIRECT_URI] ?: "mryoutubeauto://oauth2callback",
+            oauthClientType = p[Keys.OAUTH_CLIENT_TYPE] ?: "installed",
+            oauthRedirectUri = p[Keys.OAUTH_REDIRECT_URI] ?: "http://localhost:8787/oauth2callback",
             oauthAccessToken = p[Keys.OAUTH_ACCESS_TOKEN] ?: "",
             oauthRefreshToken = p[Keys.OAUTH_REFRESH_TOKEN] ?: "",
             oauthTokenExpiryMillis = p[Keys.OAUTH_TOKEN_EXPIRY] ?: 0L,
+            pendingOAuthCodeVerifier = p[Keys.PENDING_OAUTH_VERIFIER] ?: "",
+            pendingOAuthState = p[Keys.PENDING_OAUTH_STATE] ?: "",
+            lastCheckpointJson = p[Keys.LAST_CHECKPOINT_JSON] ?: "",
+            lastCheckpointStage = p[Keys.LAST_CHECKPOINT_STAGE] ?: "",
             termuxBridgeUrl = p[Keys.BRIDGE_URL] ?: "http://127.0.0.1:8787",
+            engineMode = p[Keys.ENGINE_MODE] ?: EngineMode.AUTO.name,
             languageMode = p[Keys.LANGUAGE_MODE] ?: "ENGLISH",
             partTwoViewThreshold = p[Keys.PART_TWO_THRESHOLD] ?: 5000L,
             nextScheduledRunMillis = p[Keys.NEXT_SCHEDULED_MILLIS] ?: 0L,
@@ -136,11 +168,45 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setOAuthClientConfig(clientId: String, clientSecret: String, redirectUri: String) {
+    suspend fun setOAuthClientConfig(
+        clientId: String,
+        clientSecret: String,
+        redirectUri: String,
+        clientType: String = "installed",
+    ) {
         context.mrYouTubePrefs.edit {
             it[Keys.OAUTH_CLIENT_ID] = clientId
             it[Keys.OAUTH_CLIENT_SECRET] = clientSecret
             it[Keys.OAUTH_REDIRECT_URI] = redirectUri
+            it[Keys.OAUTH_CLIENT_TYPE] = clientType
+        }
+    }
+
+    suspend fun savePendingOAuthPkce(codeVerifier: String, state: String) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.PENDING_OAUTH_VERIFIER] = codeVerifier
+            it[Keys.PENDING_OAUTH_STATE] = state
+        }
+    }
+
+    suspend fun clearPendingOAuthPkce() {
+        context.mrYouTubePrefs.edit {
+            it[Keys.PENDING_OAUTH_VERIFIER] = ""
+            it[Keys.PENDING_OAUTH_STATE] = ""
+        }
+    }
+
+    suspend fun saveCheckpoint(stageName: String, jsonPayload: String) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.LAST_CHECKPOINT_STAGE] = stageName
+            it[Keys.LAST_CHECKPOINT_JSON] = jsonPayload
+        }
+    }
+
+    suspend fun clearCheckpoint() {
+        context.mrYouTubePrefs.edit {
+            it[Keys.LAST_CHECKPOINT_STAGE] = ""
+            it[Keys.LAST_CHECKPOINT_JSON] = ""
         }
     }
 
@@ -158,6 +224,8 @@ class AppPreferences(private val context: Context) {
                 it[Keys.OAUTH_REFRESH_TOKEN] = refreshToken
             }
             it[Keys.OAUTH_TOKEN_EXPIRY] = expiryMillis
+            it[Keys.PENDING_OAUTH_VERIFIER] = ""
+            it[Keys.PENDING_OAUTH_STATE] = ""
         }
     }
 
@@ -168,11 +236,17 @@ class AppPreferences(private val context: Context) {
             it[Keys.OAUTH_ACCESS_TOKEN] = ""
             it[Keys.OAUTH_REFRESH_TOKEN] = ""
             it[Keys.OAUTH_TOKEN_EXPIRY] = 0L
+            it[Keys.PENDING_OAUTH_VERIFIER] = ""
+            it[Keys.PENDING_OAUTH_STATE] = ""
         }
     }
 
     suspend fun setBridgeUrl(url: String) {
         context.mrYouTubePrefs.edit { it[Keys.BRIDGE_URL] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun setEngineMode(mode: EngineMode) {
+        context.mrYouTubePrefs.edit { it[Keys.ENGINE_MODE] = mode.name }
     }
 
     suspend fun setLanguageMode(mode: String) {

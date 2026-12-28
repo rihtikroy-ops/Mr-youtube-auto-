@@ -36,7 +36,9 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
@@ -70,7 +72,6 @@ import com.example.data.engine.PipelineArtifactStatus
 import com.example.data.local.ModelAssetEntity
 import com.example.data.local.PipelineLogEntity
 import com.example.data.local.PipelineRunEntity
-import com.example.data.local.PipelineStage
 import com.example.data.local.VideoRecordEntity
 import com.example.data.preferences.AutomationSettings
 import com.example.ui.MainTransientState
@@ -101,10 +102,12 @@ fun LiveMonitorScreen(
     formatBytes: (Long) -> String,
     onRefreshNow: () -> Unit,
     onRunPipeline: () -> Unit,
+    onResumeCheckpoint: () -> Unit,
+    onCancelPipeline: () -> Unit,
     onFixTarget: (FixActionTarget) -> Unit,
     onClearLogs: () -> Unit,
 ) {
-    var filterMode by remember { mutableStateOf("ALL") } // ALL, ISSUES, OK
+    var filterMode by remember { mutableStateOf("ALL") } // ALL, ISSUES, OK, OPT
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     val checks = remember(settings, models, transient.bridgeHealth, transient.telemetry, transient.freeStorageBytes) {
@@ -119,22 +122,34 @@ fun LiveMonitorScreen(
     val requiredChecks = remember(checks) { checks.filter { it.required } }
     val workingCount = remember(requiredChecks) { requiredChecks.count { it.state == HealthState.OK } }
     val issueCount = remember(requiredChecks) { requiredChecks.count { it.state != HealthState.OK } }
+    val optionalCount = remember(checks) { checks.count { !it.required } }
     val readinessFraction = if (requiredChecks.isNotEmpty()) workingCount.toFloat() / requiredChecks.size.toFloat() else 0f
     val readinessPercent = (readinessFraction * 100f).toInt()
 
     val errors = remember(logs) { LiveDiagnosticsEngine.diagnoseErrors(logs) }
-    val artifacts = remember(transient.activeStage, transient.isPipelineRunning, videos, transient.bridgeHealth.activeModel) {
+    val artifacts = remember(
+        transient.activeStage,
+        transient.isPipelineRunning,
+        videos,
+        transient.bridgeHealth.activeModel,
+        transient.bridgeHealth.progressDetail,
+        settings.lastCheckpointStage,
+    ) {
         LiveDiagnosticsEngine.buildArtifacts(
             activeStage = transient.activeStage,
             isRunning = transient.isPipelineRunning,
             latestVideo = videos.firstOrNull(),
             bridgeActiveModel = transient.bridgeHealth.activeModel,
+            checkpointStageName = settings.lastCheckpointStage,
+            bridgeSubDetail = transient.bridgeHealth.progressDetail,
         )
     }
     val doneArtifacts = artifacts.count { it.completed }
     val remainingArtifacts = artifacts.count { !it.completed }
     val runProgressFrac = if (transient.isPipelineRunning) {
-        ((transient.activeStage.order - 1).coerceAtLeast(0) + 0.5f) / 7f
+        val base = (transient.activeStage.order - 1).coerceAtLeast(0).toFloat()
+        val sub = (transient.bridgeHealth.progressPercent.coerceIn(0, 100) / 100f)
+        ((base + sub.coerceAtLeast(0.15f)) / 7f).coerceIn(0f, 1f)
     } else {
         doneArtifacts.toFloat() / 7f
     }
@@ -142,8 +157,9 @@ fun LiveMonitorScreen(
 
     val filteredChecks = remember(checks, filterMode) {
         when (filterMode) {
-            "ISSUES" -> checks.filter { it.state != HealthState.OK }
-            "OK" -> checks.filter { it.state == HealthState.OK }
+            "ISSUES" -> checks.filter { it.required && it.state != HealthState.OK }
+            "OK" -> checks.filter { it.required && it.state == HealthState.OK }
+            "OPT" -> checks.filter { !it.required }
             else -> checks
         }
     }
@@ -210,10 +226,11 @@ fun LiveMonitorScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         LiquidPercentRing(
-                            percent = readinessPercent,
-                            fraction = readinessFraction,
-                            label = "READY",
+                            percent = if (transient.isPipelineRunning) runPercent else readinessPercent,
+                            fraction = if (transient.isPipelineRunning) runProgressFrac else readinessFraction,
+                            label = if (transient.isPipelineRunning) "RUN" else "READY",
                             accent = when {
+                                transient.isPipelineRunning -> NeonCyan
                                 readinessPercent >= 90 -> NeonMint
                                 readinessPercent >= 50 -> NeonCyan
                                 else -> NeonAmber
@@ -224,24 +241,24 @@ fun LiveMonitorScreen(
                                 text = if (transient.isPipelineRunning) {
                                     "RUNNING: ${transient.activeStage.label.uppercase()}"
                                 } else if (issueCount == 0) {
-                                    "ALL SYSTEMS OPERATIONAL"
+                                    "ALL REQUIRED SYSTEMS READY"
                                 } else {
-                                    "$issueCount ITEM(S) NEED SETUP"
+                                    "$issueCount REQUIRED ITEM(S) TO FIX"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (transient.isPipelineRunning) NeonMint else if (issueCount == 0) NeonMint else NeonAmber,
                             )
                             Text(
-                                text = "Working: $workingCount / ${requiredChecks.size}  •  Remaining: $issueCount",
+                                text = "Required OK: $workingCount/${requiredChecks.size}  •  Issues: $issueCount",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
                             )
                             Text(
                                 text = if (transient.isPipelineRunning) {
-                                    "Active Engine: ${transient.bridgeHealth.activeModel}  •  Elapsed: ${transient.runElapsedSec}s"
+                                    "${transient.bridgeHealth.progressDetail}  •  ${transient.runElapsedSec}s"
                                 } else {
-                                    "Latest Output Progress: $doneArtifacts / 7 done ($runPercent%) • $remainingArtifacts left"
+                                    "Pipeline Output: $doneArtifacts/7 done ($runPercent%) • $remainingArtifacts left"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
@@ -258,25 +275,48 @@ fun LiveMonitorScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        LiquidNeonButton(
-                            text = if (transient.isPipelineRunning) "Stage ${transient.activeStage.order}/7 Active" else "Run Pipeline Now",
-                            icon = Icons.Rounded.PlayArrow,
-                            enabled = !transient.isPipelineRunning,
-                            accentStart = NeonCyan,
-                            accentEnd = NeonMint,
-                            testTag = "live_run_pipeline_button",
-                            onClick = onRunPipeline,
-                            modifier = Modifier.weight(1f),
-                        )
-                        LiquidNeonButton(
-                            text = "Errors (${errors.size})",
-                            icon = Icons.Rounded.ErrorOutline,
-                            accentStart = if (errors.isEmpty()) NeonMint else NeonCrimson,
-                            accentEnd = NeonViolet,
-                            testTag = "live_filter_issues_button",
-                            onClick = { filterMode = if (filterMode == "ISSUES") "ALL" else "ISSUES" },
-                            modifier = Modifier.weight(0.85f),
-                        )
+                        if (transient.isPipelineRunning) {
+                            LiquidNeonButton(
+                                text = "Cancel Run",
+                                icon = Icons.Rounded.Stop,
+                                accentStart = NeonCrimson,
+                                accentEnd = NeonAmber,
+                                testTag = "live_cancel_pipeline_button",
+                                onClick = onCancelPipeline,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            LiquidNeonButton(
+                                text = "Run Pipeline",
+                                icon = Icons.Rounded.PlayArrow,
+                                accentStart = NeonCyan,
+                                accentEnd = NeonMint,
+                                testTag = "live_run_pipeline_button",
+                                onClick = onRunPipeline,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (!transient.isPipelineRunning && settings.hasResumeCheckpoint()) {
+                            LiquidNeonButton(
+                                text = "Resume",
+                                icon = Icons.Rounded.Restore,
+                                accentStart = NeonMint,
+                                accentEnd = NeonViolet,
+                                testTag = "live_resume_checkpoint_button",
+                                onClick = onResumeCheckpoint,
+                                modifier = Modifier.weight(0.9f),
+                            )
+                        } else {
+                            LiquidNeonButton(
+                                text = "Issues ($issueCount)",
+                                icon = Icons.Rounded.ErrorOutline,
+                                accentStart = if (issueCount == 0) NeonMint else NeonCrimson,
+                                accentEnd = NeonViolet,
+                                testTag = "live_filter_issues_button",
+                                onClick = { filterMode = if (filterMode == "ISSUES") "ALL" else "ISSUES" },
+                                modifier = Modifier.weight(0.9f),
+                            )
+                        }
                     }
                 }
             }
@@ -334,7 +374,7 @@ fun LiveMonitorScreen(
                         )
                     }
                     Text(
-                        text = "Network: ${transient.telemetry.networkType}  •  Runs Logged: ${runs.size}  •  Completed: ${runs.count { it.status == "COMPLETED" }}  •  Failed: ${runs.count { it.status == "FAILED" }}",
+                        text = "Network: ${transient.telemetry.networkType}  •  Runs: ${runs.size}  •  Done: ${runs.count { it.status == "COMPLETED" }}  •  Failed: ${runs.count { it.status == "FAILED" }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                     )
@@ -366,18 +406,19 @@ fun LiveMonitorScreen(
             }
         }
 
-        // System Diagnostics Header & Filter Chips
+        // System Diagnostics Header & Consistent Filter Chips
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "System Health Matrix ($workingCount OK, $issueCount Issues)",
+                    text = "Health Matrix ($workingCount OK • $issueCount Issues • $optionalCount Optional)",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LiquidChip("All (${checks.size})", filterMode == "ALL", { filterMode = "ALL" }, NeonCyan, "live_filter_all")
                     LiquidChip("Issues ($issueCount)", filterMode == "ISSUES", { filterMode = "ISSUES" }, NeonCrimson, "live_filter_issues")
-                    LiquidChip("Working ($workingCount)", filterMode == "OK", { filterMode = "OK" }, NeonMint, "live_filter_ok")
+                    LiquidChip("OK ($workingCount)", filterMode == "OK", { filterMode = "OK" }, NeonMint, "live_filter_ok")
+                    LiquidChip("Opt ($optionalCount)", filterMode == "OPT", { filterMode = "OPT" }, NeonViolet, "live_filter_opt")
                 }
             }
         }
@@ -394,7 +435,7 @@ fun LiveMonitorScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Error & Warning Diagnostics (${errors.size})",
+                    text = "Log Error & Warning Diagnostics (${errors.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = if (errors.isEmpty()) NeonMint else NeonCrimson,
                 )

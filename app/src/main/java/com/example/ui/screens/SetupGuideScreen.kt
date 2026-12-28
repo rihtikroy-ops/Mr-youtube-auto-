@@ -2,7 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,17 +17,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Launch
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.UploadFile
@@ -48,11 +57,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.engine.TermuxConsoleState
+import com.example.data.engine.TermuxReadiness
+import com.example.data.network.BridgeHealthStatus
 import com.example.data.preferences.AutomationSettings
+import com.example.data.preferences.EngineMode
 import com.example.ui.components.InfoGuideTopic
+import com.example.ui.components.LiquidChip
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidInfoButton
 import com.example.ui.components.LiquidNeonButton
+import com.example.ui.components.SetupRoadmapCard
+import com.example.ui.components.TermuxAutoSetupCard
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCrimson
 import com.example.ui.theme.NeonCyan
@@ -63,18 +79,34 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 private val githubRepos = listOf(
-    "ggerganov/llama.cpp" to "Qwen 2.5 3B GGUF CPU/ARM64 runtime",
-    "rhasspy/piper" to "Offline neural TTS voiceover (.wav)",
-    "ggerganov/whisper.cpp" to "Fast offline speech-to-SRT subtitles",
-    "leejet/stable-diffusion.cpp" to "Quantized SD 1.5 vertical scene visuals",
-    "yt-dlp/yt-dlp" to "Trending niche Shorts research (zero API fee)",
-    "FFmpeg/FFmpeg" to "Ken Burns, vignette, optional BGM & SRT burn-in",
-    "Termux/termux-app" to "On-device Linux engine powering the bridge",
+    Triple("ggerganov/llama.cpp", "Qwen 2.5 3B GGUF CPU/ARM64 runtime", "https://github.com/ggerganov/llama.cpp"),
+    Triple("rhasspy/piper", "Offline neural TTS voiceover (EN & HI .wav)", "https://github.com/rhasspy/piper"),
+    Triple("ggerganov/whisper.cpp", "Fast offline speech-to-SRT subtitles", "https://github.com/ggerganov/whisper.cpp"),
+    Triple("leejet/stable-diffusion.cpp", "Quantized SD 1.5 vertical scene visuals", "https://github.com/leejet/stable-diffusion.cpp"),
+    Triple("yt-dlp/yt-dlp", "Trending niche Shorts research (zero API fee)", "https://github.com/yt-dlp/yt-dlp"),
+    Triple("FFmpeg/FFmpeg", "Ken Burns, xfade, grain, loudnorm & SRT burn-in", "https://github.com/FFmpeg/FFmpeg"),
+    Triple("Termux/termux-app", "On-device Linux engine powering the bridge", "https://github.com/termux/termux-app"),
 )
 
 @Composable
 fun SetupGuideScreen(
     settings: AutomationSettings,
+    termuxReadiness: TermuxReadiness,
+    bridgeHealth: BridgeHealthStatus,
+    consoleState: TermuxConsoleState,
+    termuxStatusMessage: String?,
+    showTermuxUnlockHelper: Boolean,
+    onSelectEngineMode: (EngineMode) -> Unit,
+    onOpenHomeNiche: () -> Unit,
+    onOpenModels: () -> Unit,
+    onRunFullAutoSetup: () -> Unit,
+    onAutoStartBridge: () -> Unit,
+    onRequestTermuxPermission: () -> Unit,
+    onClearConsole: () -> Unit,
+    onCopyBugReport: () -> Unit,
+    onSaveBugReport: () -> Unit,
+    onCopyUnlockAndOpenTermux: () -> Unit,
+    onOpenFDroid: () -> Unit,
     onImportClientSecret: () -> Unit,
     onConnectYouTube: () -> Unit,
     onSubmitManualOAuthCode: (String) -> Unit,
@@ -84,20 +116,29 @@ fun SetupGuideScreen(
     onUpdateBgmPath: (String) -> Unit,
     onPreviewScript: (String) -> Unit,
     onExportScript: (String) -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onLaunchTermux: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onOpenTutorial: () -> Unit,
     onOpenAbout: () -> Unit,
     onShowInfo: (InfoGuideTopic) -> Unit,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var bridgeUrl by remember(settings.termuxBridgeUrl) { mutableStateOf(settings.termuxBridgeUrl) }
     var thresholdText by remember(settings.partTwoViewThreshold) { mutableStateOf(settings.partTwoViewThreshold.toString()) }
     var bgmPath by remember(settings.customBgmPath) { mutableStateOf(settings.customBgmPath) }
     var manualOAuthInput by remember { mutableStateOf("") }
+    var showAdvancedManual by remember { mutableStateOf(false) }
+    val activeEngineMode = settings.resolvedEngineMode()
+    var showOptionalTermux by remember(activeEngineMode) { mutableStateOf(activeEngineMode == EngineMode.TERMUX) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 106.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -116,7 +157,128 @@ fun SetupGuideScreen(
             }
         }
 
-        // YouTube OAuth 2.0 Card WITH FULL STEP-BY-STEP (i) INFO ICONS
+        // Ordered 1 -> 6 Setup Roadmap telling user exact sequence
+        item {
+            SetupRoadmapCard(
+                settings = settings,
+                termuxReadiness = termuxReadiness,
+                bridgeHealth = bridgeHealth,
+                onOpenHomeNiche = onOpenHomeNiche,
+                onScrollToOAuth = { scope.launch { listState.animateScrollToItem(4) } },
+                onInstallOrGrantTermux = {
+                    if (!termuxReadiness.installed) onOpenFDroid() else onRequestTermuxPermission()
+                },
+                onRunAutoSetup = {
+                    when {
+                        !termuxReadiness.installed -> onOpenFDroid()
+                        !termuxReadiness.runCommandPermissionGranted -> onRequestTermuxPermission()
+                        else -> onRunFullAutoSetup()
+                    }
+                },
+                onOpenModels = onOpenModels,
+                onOpenBatterySettings = onOpenBatterySettings,
+            )
+        }
+
+        // Hybrid Engine Mode Selector (Option 1 + Option 2!)
+        item {
+            LiquidGlassCard(
+                cornerRadius = 24.dp,
+                accentPrimary = if (activeEngineMode == EngineMode.TERMUX) NeonAmber else NeonMint,
+                accentSecondary = NeonCyan,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "ENGINE MODE  •  TERMUX-FREE READY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeEngineMode == EngineMode.TERMUX) NeonAmber else NeonMint,
+                    )
+                    Text(
+                        text = when (activeEngineMode) {
+                            EngineMode.AUTO -> "Hybrid Auto: Uses Termux AI (Qwen/SD) if online, otherwise runs 100% Inbuilt Android TTS + MediaCodec MP4 with zero setup!"
+                            EngineMode.INBUILT -> "100% Inbuilt Only: Never uses Termux. Runs YouTube API search, Android TTS, synced SRT, 9:16 scenes & MediaCodec MP4 inside the app."
+                            EngineMode.TERMUX -> "Termux Only: Requires local Termux bridge (127.0.0.1:8787) and downloaded GGUF/ONNX models."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        EngineMode.entries.forEach { mode ->
+                            LiquidChip(
+                                label = mode.shortLabel,
+                                selected = activeEngineMode == mode,
+                                onClick = { onSelectEngineMode(mode) },
+                                accent = if (mode == EngineMode.TERMUX) NeonAmber else NeonMint,
+                                testTag = "engine_mode_${mode.name.lowercase()}",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Optional Termux Runner (expanded in TERMUX mode, neatly collapsible otherwise)
+        item {
+            if (showOptionalTermux || bridgeHealth.online) {
+                TermuxAutoSetupCard(
+                    readiness = termuxReadiness,
+                    bridgeOnline = bridgeHealth.online,
+                    consoleState = consoleState,
+                    lastStatusMessage = termuxStatusMessage,
+                    showUnlockHelper = showTermuxUnlockHelper,
+                    onRunFullAutoSetup = onRunFullAutoSetup,
+                    onAutoStartBridge = onAutoStartBridge,
+                    onRequestPermission = onRequestTermuxPermission,
+                    onClearConsole = onClearConsole,
+                    onCopyBugReport = onCopyBugReport,
+                    onSaveBugReport = onSaveBugReport,
+                    onCopyUnlockAndOpenTermux = onCopyUnlockAndOpenTermux,
+                    onOpenFDroid = onOpenFDroid,
+                    onLaunchTermux = onLaunchTermux,
+                    onOpenBatterySettings = onOpenBatterySettings,
+                    onShowInfo = onShowInfo,
+                )
+            } else {
+                LiquidGlassCard(
+                    cornerRadius = 22.dp,
+                    accentPrimary = NeonViolet,
+                    accentSecondary = NeonCyan,
+                    onClick = { showOptionalTermux = true },
+                    modifier = Modifier.fillMaxWidth().testTag("expand_optional_termux_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Optional: Termux Local AI (Qwen / SD 1.5)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "Not needed in ${activeEngineMode.shortLabel} mode. Tap only if you want offline AI images later.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                        }
+                        Text(
+                            text = "SHOW",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan,
+                        )
+                    }
+                }
+            }
+        }
+
+        // YouTube OAuth 2.0 Card
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,
@@ -145,16 +307,15 @@ fun SetupGuideScreen(
 
                     Text(
                         text = if (settings.youtubeConnected) {
-                            "Connected: ${settings.youtubeChannelTitle} (token auto-refresh enabled)"
+                            "Connected: ${settings.youtubeChannelTitle} (persisted PKCE + auto-refresh enabled)"
                         } else {
-                            "Not sure what this is? Tap the (i) icon above for a beginner step-by-step Google Cloud setup guide (100% free, no billing card needed)."
+                            "Tap the (i) icon above for beginner step-by-step Google Cloud setup. Tokens stay excluded from cloud backup."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Copyable Redirect URI with its own (i) info button
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -165,7 +326,7 @@ fun SetupGuideScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Redirect URI", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            Text("Redirect URI (${settings.oauthClientType})", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                             Text(settings.oauthRedirectUri, style = MaterialTheme.typography.labelMedium, color = NeonCyan)
                         }
                         LiquidInfoButton(topic = InfoGuideTopic.REDIRECT_URI, onClick = onShowInfo)
@@ -180,7 +341,7 @@ fun SetupGuideScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     if (settings.oauthClientId.isNotBlank()) {
                         Text(
-                            text = "Imported Client ID: ${settings.oauthClientId.take(26)}...",
+                            text = "Imported ${settings.oauthClientType} Client ID: ${settings.oauthClientId.take(26)}...",
                             style = MaterialTheme.typography.labelSmall,
                             color = NeonMint,
                         )
@@ -220,7 +381,6 @@ fun SetupGuideScreen(
                         }
                     }
 
-                    // Manual OAuth code/URL paste fallback so users never get stuck
                     if (!settings.youtubeConnected && settings.oauthClientId.isNotBlank()) {
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
@@ -255,7 +415,7 @@ fun SetupGuideScreen(
             }
         }
 
-        // Termux Local AI Bridge Settings with (i) Info Buttons
+        // Termux Local AI Bridge Settings
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,
@@ -335,7 +495,7 @@ fun SetupGuideScreen(
             }
         }
 
-        // Bundled Installer Scripts (View + Real Export)
+        // Collapsible Advanced Manual Scripts (hidden by default so user only sees 1-tap RUN)
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,
@@ -344,60 +504,83 @@ fun SetupGuideScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Description, contentDescription = null, tint = NeonAmber, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Termux Installer Scripts & Docs", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    }
-                    CopyCommandRow(
-                        label = "Run Installer in Termux",
-                        command = "chmod +x setup.sh && ./setup.sh",
-                        onCopy = { clipboard.setText(AnnotatedString(it)) },
-                    )
-                    CopyCommandRow(
-                        label = "Start RAM-Safe Bridge Server",
-                        command = "python ~/mr_youtube_auto/orchestrator.py",
-                        onCopy = { clipboard.setText(AnnotatedString(it)) },
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidNeonButton(
-                            text = "setup.sh",
-                            icon = Icons.Rounded.SaveAlt,
-                            accentStart = NeonMint,
-                            accentEnd = NeonCyan,
-                            onClick = { onExportScript("setup.sh") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        LiquidNeonButton(
-                            text = "orchestrator",
-                            icon = Icons.Rounded.SaveAlt,
-                            accentStart = NeonViolet,
-                            accentEnd = NeonCrimson,
-                            onClick = { onExportScript("orchestrator.py") },
-                            modifier = Modifier.weight(1f),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdvancedManual = !showAdvancedManual },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = NeonAmber, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("Advanced Manual Files (Optional)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text(
+                                    if (showAdvancedManual) "Tap to hide manual commands & exports" else "Not needed when using RUN — tap to expand",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (showAdvancedManual) "HIDE" else "SHOW",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonAmber,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidNeonButton(
-                            text = "Preview README",
-                            accentStart = NeonAmber,
-                            accentEnd = NeonCyan,
-                            onClick = { onPreviewScript("README.md") },
-                            modifier = Modifier.weight(1f),
+                    if (showAdvancedManual) {
+                        CopyCommandRow(
+                            label = "Run Installer in Termux",
+                            command = "chmod +x setup.sh && ./setup.sh --start-bridge",
+                            onCopy = { clipboard.setText(AnnotatedString(it)) },
                         )
-                        LiquidNeonButton(
-                            text = "Preview Bridge",
-                            accentStart = NeonCyan,
-                            accentEnd = NeonViolet,
-                            onClick = { onPreviewScript("orchestrator.py") },
-                            modifier = Modifier.weight(1f),
+                        CopyCommandRow(
+                            label = "Start RAM-Safe Bridge Server",
+                            command = "python3 ~/mr_youtube_auto/orchestrator.py",
+                            onCopy = { clipboard.setText(AnnotatedString(it)) },
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidNeonButton(
+                                text = "setup.sh",
+                                icon = Icons.Rounded.SaveAlt,
+                                accentStart = NeonMint,
+                                accentEnd = NeonCyan,
+                                onClick = { onExportScript("setup.sh") },
+                                modifier = Modifier.weight(1f),
+                            )
+                            LiquidNeonButton(
+                                text = "orchestrator",
+                                icon = Icons.Rounded.SaveAlt,
+                                accentStart = NeonViolet,
+                                accentEnd = NeonCrimson,
+                                onClick = { onExportScript("orchestrator.py") },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidNeonButton(
+                                text = "Preview README",
+                                accentStart = NeonAmber,
+                                accentEnd = NeonCyan,
+                                onClick = { onPreviewScript("README.md") },
+                                modifier = Modifier.weight(1f),
+                            )
+                            LiquidNeonButton(
+                                text = "Preview Bridge",
+                                accentStart = NeonCyan,
+                                accentEnd = NeonViolet,
+                                onClick = { onPreviewScript("orchestrator.py") },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Open-Source GitHub Repositories Reference
+        // Open-Source GitHub Repositories Reference (Now Clickable!)
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,
@@ -411,23 +594,29 @@ fun SetupGuideScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Open-Source GitHub Stack", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     }
-                    githubRepos.forEach { (repo, role) ->
-                        Column(
+                    githubRepos.forEach { (repo, role, url) ->
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White.copy(alpha = 0.05f))
-                                .padding(10.dp),
+                                .clickable { onOpenUrl(url) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(repo, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = NeonCyan)
-                            Text(role, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(repo, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = NeonCyan)
+                                Text(role, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = "Open $repo", tint = TextMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             }
         }
 
-        // Prominent About Mr YouTube Auto Card
+        // About Card
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,

@@ -23,6 +23,7 @@ class ThumbnailRenderer(private val context: Context) {
     suspend fun renderThumbnail(
         overlayText: String,
         sourceImagePath: String? = null,
+        sourceImageUri: android.net.Uri? = null,
         accentHex: String = "#00F5FF",
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -32,10 +33,13 @@ class ThumbnailRenderer(private val context: Context) {
             val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(output)
 
-            val sourceBitmap = if (!sourceImagePath.isNullOrBlank() && File(sourceImagePath).exists()) {
-                BitmapFactory.decodeFile(sourceImagePath)
-            } else {
-                BitmapFactory.decodeResource(context.resources, R.drawable.img_hero_liquid_horror)
+            val sourceBitmap = when {
+                sourceImageUri != null -> context.contentResolver.openInputStream(sourceImageUri)?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+                !sourceImagePath.isNullOrBlank() && File(sourceImagePath).exists() ->
+                    BitmapFactory.decodeFile(sourceImagePath)
+                else -> BitmapFactory.decodeResource(context.resources, R.drawable.img_hero_liquid_horror)
             }
 
             if (sourceBitmap != null) {

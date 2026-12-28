@@ -130,23 +130,24 @@ fun AboutScreen(
         // Core Features
         item {
             AboutSectionCard(
-                title = "Core Features",
+                title = "Core Features (What • How • Why)",
                 icon = Icons.Rounded.Layers,
                 accent = NeonMint,
                 items = listOf(
-                    "Real-Time Live Monitor (Live Tab)" to "Continuously tracks device RAM, free disk space, network type, Termux bridge ping latency (ms), active AI model, live run elapsed timer, total readiness %, generated vs remaining artifacts (7/7), and a 24-sample animated RAM sparkline chart.",
-                    "13-Point System Health Matrix" to "Audits Internet, Channel Niche, Storage (>=7 GB), RAM headroom, Termux Bridge, Qwen 2.5 3B, Piper TTS, Whisper.cpp, SD 1.5, FFmpeg/yt-dlp, Optional BGM, YouTube OAuth 2.0, and WorkManager Scheduler — explaining WHY any item is failing, HOW to fix it, and giving a one-tap Fix button.",
-                    "Intelligent Error Root-Cause Analyzer" to "Reads ERROR/WARN entries from Room SQLite in real time and classifies bridge disconnects, OAuth expiry/mismatch, low storage, missing binaries/models, JSON schema failures, and API quota errors into actionable fix instructions.",
-                    "Custom Niche Blueprint Engine" to "Choose any topic (Science, Tech, Motivation, History, Finance, Fitness, Gaming, Horror, or Custom), visual style, tone instructions, research query, and brand accent color before automation starts.",
-                    "Sequential RAM-Safe 7-Stage Pipeline" to "Loads exactly one AI model per stage inside an isolated Termux subprocess, then unloads and reclaims 100% of RAM before the next stage launches.",
-                    "Interactive Setup & (i) Info Guides" to "Every connection, OAuth credential, model download, path, and scheduler rule includes a tap-to-open step-by-step guide in plain English.",
-                    "On-Device Thumbnail Studio (Canvas)" to "Generates 1280×720 JPEG thumbnails natively with Android Canvas/Bitmap, vignette, accent rim frame, and bold outlined typography — zero cloud rendering cost.",
-                    "Strict JSON Schema Validator" to "Moshi-powered validator guarantees LLM output includes title (<70 chars), SEO description, hashtag-free tags, narration pacing, 6–8 scene prompts, and thumbnail text.",
-                    "Resumable Model Auto-Installer" to "HTTP Range resume downloads with real StatFs free storage checks and optional SHA-256 verification.",
-                    "YouTube Data API v3 + PKCE OAuth 2.0" to "Zero-password login via your own free Google Cloud client_secret.json with automatic refresh-token renewal, resumable MP4 upload, custom thumbnail upload, and manual code paste fallback.",
-                    "Local Analytics & Part 2 Feedback Loop" to "Room SQLite tracks uploaded video_id, views, likes, and comments. When your latest Short meets your custom view threshold, the next run automatically writes a sequel.",
-                    "WorkManager Daily Scheduler" to "Schedules hands-free daily execution at your preferred hour/minute with network and low-storage safety constraints.",
-                    "Bundled Script Exporter" to "Preview, copy, or save setup.sh, orchestrator.py, and README.md directly to your phone via Storage Access Framework.",
+                    "Step-by-Step Setup Roadmap (1–6)" to "What: Ordered checklist at the top of Setup showing exactly what to configure, download, and run first. How: Tracks live state from DataStore, Room, Termux readiness, and /health checks, highlighting the single NEXT pending step with a one-tap button. Why: Removes guesswork about setup order.",
+                    "Built-In Termux Runner & Live Console" to "What: Automated installer and bridge launcher powered by Termux's RUN_COMMAND service + TermuxResultReceiver. How: Transfers setup.sh and orchestrator.py via Base64 positional args, stops prior runs safely using bridge.pid (never self-killing pkill -f), launches orchestrator.py detached via nohup, and streams real stdout/stderr/exitCode back inside the app console. Why: Gives a single-RUN experience without manual copying/exporting while complying with Android security limits.",
+                    "Termux-Native Model Downloader & Sync" to "What: Unified installer for Qwen 2.5 3B, SD 1.5 Q4_0, Whisper Tiny, Piper EN, and Piper HI. How: When the Termux bridge is online, the app dispatches threaded /models/download requests directly into ~/mr_youtube_auto/models/ with Range resume, cancel, and SHA-256 verification. Why: Prevents duplicate copies trapped in Android app-private storage that Termux cannot execute.",
+                    "Optional Hindi Piper Voice (hi_IN-rohan-medium)" to "What: Offline Hindi neural voiceover model alongside English Lessac. How: Orchestrator inspects script language mode (HINDI/BILINGUAL) and picks the Hindi ONNX voice automatically, safely falling back to English with a warning log if missing. Why: Enables natural Hindi/Bilingual Shorts narration with zero paid TTS APIs.",
+                    "Stage Checkpoints & Resume" to "What: Fault-tolerant snapshot saved after every completed pipeline stage. How: Serialized state persists in local DataStore (lastCheckpointJson / lastCheckpointStage) so Flow and Live offer a one-tap Resume or Clear action. Why: Avoids regenerating script, voice, and 6–8 AI images if FFmpeg or YouTube upload fails later.",
+                    "Live Subprocess Progress & Real Cancel" to "What: Real-time progress streaming and instant cancellation across active runs. How: orchestrator.py runs on ThreadingHTTPServer, reports /pipeline/progress during work, and terminates ACTIVE_PROC cleanly on /pipeline/cancel. Why: Gives responsive control and prevents stuck background models from burning battery or RAM.",
+                    "Real-Time Live Monitor (Live Tab)" to "What: Diagnostic command center for hardware, bridge, models, and artifacts. How: Uses LiveDiagnosticsEngine to distinguish Termux-ready vs app-private models, filter checks consistently (All/Issues/OK/Opt), plot a 24-sample RAM sparkline, and map SQLite ERROR/WARN entries to root-cause fixes. Why: Makes debugging an offline AI stack transparent and instant.",
+                    "Custom Niche Blueprint Engine" to "What: Niche-agnostic configuration for topic, style, tone, query, language, and accent color. How: DataStore blueprint feeds prompts, yt-dlp queries, thumbnail theme, and maps directly to YouTube upload categoryId. Why: Lets you automate any Shorts genre rather than being locked into horror.",
+                    "On-Device Thumbnail Studio + Photo Picker" to "What: Native 1280×720 JPEG thumbnail composer with optional custom photo background. How: Launches Android's zero-permission PickVisualMedia Photo Picker and draws vignette, accent rim, and bold outlined text via Canvas/Bitmap. Why: Delivers branded thumbnails offline without requesting broad gallery storage permissions.",
+                    "Video Detail Dialog, Upload Retry & Delete" to "What: Full local record viewer inside Stats tab. How: Tapping a video card opens a modal showing full narration script, tags, hashtags, scene prompts, local paths, Delete action, and Upload to YouTube button for RENDERED_LOCAL videos. Why: Recovers cleanly from offline renders without wasting generated assets.",
+                    "Quick Device Shortcuts & (i) Info Guides" to "What: One-tap Termux launcher, Battery Optimization Settings shortcut, clickable open-source repo links, and contextual (i) modals. How: Explicit intents launch Termux/Settings safely, and InfoGuideTopic dialogs explain every setting step by step. Why: Eliminates guesswork during one-time Android + Google Cloud setup.",
+                    "Strict JSON Validator (Non-Destructive)" to "What: Moshi schema validator for LLM outputs in Flow tab. How: Parses pasted JSON without overwriting your edits unless you tap reload template; verifies title (<70 chars), hashtag-free tags, narration script, and 6–8 scene prompts. Why: Catches malformed scripts before wasting minutes on voice, image, and video rendering.",
+                    "Real Android Notifications (PipelineNotifier)" to "What: System status alerts for active automation runs. How: Registers mr_youtube_auto_pipeline notification channel and posts ongoing stage progress, completion, and error alerts (respecting Android 13+ POST_NOTIFICATIONS). Why: Keeps you informed while the pipeline runs in the background.",
+                    "WorkManager Scheduler & Real publishAt" to "What: Automated daily execution aligned to your preferred clock time. How: Schedules 24h PeriodicWorkRequest with network/storage constraints and computes the next future ISO-8601 publishAt timestamp for YouTube Data API v3. Why: Ensures consistent daily Shorts drops at your target audience hour.",
                 ),
             )
         }
@@ -158,14 +159,14 @@ fun AboutScreen(
                 icon = Icons.Rounded.Memory,
                 accent = NeonCyan,
                 items = listOf(
-                    "Real-Time Telemetry Sampling Loop" to "MainViewModel polls real Android ActivityManager.MemoryInfo, StatFs disk blocks, ConnectivityManager transports, and localhost HTTP /health ping latency every 2 seconds on background coroutines, pushing immutable StateFlow snapshots to Jetpack Compose.",
-                    "Step 1 — Research (yt-dlp)" to "Queries YouTube Shorts using your custom niche search query and reads your latest uploaded video metrics from Room SQLite.",
-                    "Step 2 — Script & SEO (Qwen 2.5 3B Q4_K_M)" to "Generates strict JSON tailored to your niche, visual style, language mode, and Part 2 rule via llama.cpp. Process exits immediately after to free ~2.35 GB RAM.",
-                    "Step 3 — Voiceover (Piper TTS ONNX)" to "Synthesizes narration_script offline into voiceover.wav and unloads.",
-                    "Step 4 — Auto-Captions (whisper.cpp tiny)" to "Transcribes voiceover.wav into accurate .srt caption segments and unloads.",
-                    "Step 5 — Visuals & Thumbnail (SD 1.5 Q4)" to "Generates 6–8 vertical 9:16 scene images in your visual style plus 1 composited thumbnail with Pillow/Canvas and unloads.",
-                    "Step 6 — Video Editing (FFmpeg)" to "Applies Ken Burns zoom/pan, subtle grain, vignette, mixes optional royalty-free BGM at 14% volume, burns in bold styled subtitles, and outputs 1080×1920 30fps MP4.",
-                    "Step 7 — Auto-Upload & Schedule" to "Refreshes your OAuth 2.0 token, executes resumable videos.insert + thumbnails.set (madeForKids=false), and saves the video_id into SQLite.",
+                    "Lifecycle-Aware Telemetry Loop" to "MainViewModel polls ActivityManager.MemoryInfo, StatFs storage, ConnectivityManager transports, and localhost HTTP /health ping latency every 2s when foregrounded — and automatically pauses when backgrounded (unless a run is active) to preserve battery.",
+                    "Step 1 — Research (yt-dlp + Fresh Token Stats)" to "Queries trending Shorts for your chosen niche and refreshes previous uploaded video metrics from YouTube using ensureFreshToken() + HTTP status checks. Hits your view threshold? Flags Part 2 sequel.",
+                    "Step 2 — Script & SEO (Qwen 2.5 3B Q4_K_M)" to "Formats prompts with <|im_start|> chat template tags, dynamic CPU thread count (-t), and a 2-attempt JSON extraction & repair loop (plus title truncation & tag cleanup). Exits immediately to free ~2.35 GB RAM.",
+                    "Step 3 — Voiceover (Piper TTS EN / HI ONNX)" to "Selects hi_IN-rohan-medium.onnx for Hindi/Bilingual or en_US-lessac-medium.onnx for English (with graceful warning fallback), synthesizing voiceover.wav offline and unloading.",
+                    "Step 4 — Auto-Captions (whisper.cpp tiny)" to "Transcribes voiceover.wav into accurate .srt caption segments and unloads immediately.",
+                    "Step 5 — Visuals & Thumbnail (SD 1.5 Q4_0)" to "Generates 6–8 vertical 9:16 scene images matching your visual style plus 1 composited thumbnail, then exits to release ~2.60 GB RAM.",
+                    "Step 6 — Video Editing (FFmpeg Hardened)" to "Uses single-frame -i inputs (eliminating zoompan duration multiplication bugs), alternating zoom directions, 0.45s xfade crossfades, subtle film grain (noise=alls=4:allf=t+u), EBU R128 loudnorm (-16 LUFS), optional royalty-free BGM, and safe SRT path escaping into 1080×1920 30fps MP4.",
+                    "Step 7 — Auto-Upload & Schedule" to "Calls ensureFreshToken(), checks initResumableUpload() HTTP success, uploads MP4 with niche-aware categoryId, madeForKids=false, and scheduled publishAt, logs thumbnail WARN on failure instead of silent drop, and saves video_id in Room SQLite.",
                 ),
             )
         }
@@ -180,9 +181,10 @@ fun AboutScreen(
                     "Qwen 2.5 3B Instruct (Q4_K_M)" to "~1.93 GB storage  •  ~2.35 GB peak RAM (released right after scripting).",
                     "Stable Diffusion 1.5 Quantized (Q4_0)" to "~1.65 GB storage  •  ~2.60 GB peak RAM (released right after rendering scenes).",
                     "Whisper.cpp Tiny (ggml-tiny.bin)" to "~75 MB storage  •  ~390 MB peak RAM.",
-                    "Piper TTS Lessac Medium (ONNX + JSON)" to "~63 MB storage  •  ~320 MB peak RAM.",
+                    "Piper TTS English Lessac Medium (ONNX + JSON)" to "~63 MB storage  •  ~320 MB peak RAM.",
+                    "Piper TTS Hindi Rohan Medium (Optional)" to "~63 MB storage  •  ~320 MB peak RAM (needed only for Hindi/Bilingual narration).",
                     "Android App, Fonts & Room SQLite DB" to "< 20 MB combined (bundled Space Grotesk, Plus Jakarta Sans & JetBrains Mono).",
-                    "Recommended Device Specs" to ">= 7–8 GB free storage, >= 4 GB RAM (6–8 GB ideal), Termux from F-Droid, Battery Optimization set to Unrestricted.",
+                    "Recommended Device Specs" to ">= 7–8 GB free storage, >= 4 GB RAM (6–8 GB ideal), Termux from F-Droid, Unrestricted battery mode.",
                 ),
             )
         }
@@ -194,11 +196,11 @@ fun AboutScreen(
                 icon = Icons.Rounded.Code,
                 accent = NeonAmber,
                 items = listOf(
-                    "Language & UI" to "Kotlin, Jetpack Compose, Material Design 3, Navigation via animated state transitions + BackHandler, Edge-to-Edge WindowInsets.",
-                    "Persistence" to "Room SQLite (with KSP annotation processor) for structured history, logs, runs & models; Jetpack DataStore Preferences for settings & niche blueprint.",
-                    "Networking & JSON" to "Retrofit 2, OkHttp 4 (streaming downloads + HTTP Range resume), Logging Interceptor, Moshi JSON + KotlinJsonAdapterFactory.",
-                    "Background & Media" to "AndroidX WorkManager (24h PeriodicWorkRequest), Coil 2 (async image decoding), Android Canvas/Bitmap, Storage Access Framework (SAF).",
-                    "Concurrency" to "Kotlin Coroutines & StateFlow collected safely via collectAsStateWithLifecycle().",
+                    "Language & UI" to "Kotlin, Jetpack Compose, Material Design 3, animated state navigation + BackHandler, Edge-to-Edge WindowInsets.",
+                    "Persistence" to "Room SQLite (with KSP) for videos, logs, runs & models; Jetpack DataStore Preferences for niche blueprint, OAuth tokens, PKCE state & stage checkpoints.",
+                    "Networking & JSON" to "Retrofit 2, OkHttp 4 (Range resume downloads + BuildConfig.DEBUG-only logging interceptor), Moshi JSON + KotlinJsonAdapterFactory.",
+                    "Background & Media" to "AndroidX WorkManager (24h PeriodicWorkRequest), NotificationCompat (PipelineNotifier), Coil 2, Android Canvas/Bitmap, Photo Picker (PickVisualMedia), Storage Access Framework (SAF).",
+                    "Concurrency & Testing" to "Kotlin Coroutines & StateFlow collected with collectAsStateWithLifecycle(), verified with JUnit & Robolectric JVM tests.",
                 ),
             )
         }
@@ -241,7 +243,7 @@ fun AboutScreen(
                         "Termux" to "https://github.com/termux/termux-app",
                         "Qwen 2.5 3B GGUF" to "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF",
                         "SD 1.5 GGUF" to "https://huggingface.co/second-state/stable-diffusion-v1-5-GGUF",
-                        "Piper Voices" to "https://huggingface.co/rhasspy/piper-voices",
+                        "Piper Voices (EN & HI)" to "https://huggingface.co/rhasspy/piper-voices",
                     ).forEach { (label, url) ->
                         Row(
                             modifier = Modifier
@@ -271,12 +273,14 @@ fun AboutScreen(
                 icon = Icons.Rounded.Security,
                 accent = NeonMint,
                 items = listOf(
-                    "INTERNET & ACCESS_NETWORK_STATE" to "Used for downloading open-source models, YouTube OAuth 2.0 login/upload, and talking to your local Termux bridge.",
+                    "Persisted PKCE + CSRF State Validation" to "What: OAuth verifier & random state saved in DataStore across process death. Why: Protects login callbacks against forged redirects and prevents broken logins if Android reclaims memory during browser sign-in.",
+                    "Android Cloud Backup Exclusions" to "What: backup_rules.xml and data_extraction_rules.xml exclude mr_youtube_auto_prefs.preferences_pb (OAuth tokens) and mr_youtube_auto.db. Why: Keeps sensitive credentials and local records off third-party cloud backups and device transfers.",
+                    "Debug-Only HTTP Logging" to "What: OkHttp HttpLoggingInterceptor attaches only when BuildConfig.DEBUG is true. Why: Prevents OAuth tokens or secrets from ever leaking to release logcat.",
                     "Localhost-Only Cleartext Rule" to "network_security_config.xml blocks plain HTTP to the internet and allows HTTP strictly for 127.0.0.1 / localhost (your Termux server).",
-                    "POST_NOTIFICATIONS" to "Optional runtime permission on Android 13+ for pipeline status alerts.",
+                    "Zero Broad Storage Permissions" to "Uses Android Photo Picker (PickVisualMedia) for thumbnail backgrounds and Storage Access Framework (OpenDocument / CreateDocument) for client_secret.json and script export.",
+                    "INTERNET, ACCESS_NETWORK_STATE & POST_NOTIFICATIONS" to "Used for downloading open-source models, YouTube OAuth 2.0 upload/stats, local Termux communication, and live Android 13+ pipeline notifications.",
                     "WAKE_LOCK, RECEIVE_BOOT_COMPLETED, FOREGROUND_SERVICE" to "Allows WorkManager to resume scheduled daily runs cleanly across reboots.",
-                    "Zero Broad Storage Permissions" to "Uses Android Storage Access Framework (OpenDocument / CreateDocument) for importing client_secret.json and exporting scripts.",
-                    "Zero Paid Cloud APIs & Zero Tracking" to "No hidden analytics SDKs, no third-party ad networks, and no paid AI subscription keys. Your OAuth tokens stay strictly on your device in DataStore.",
+                    "Zero Paid Cloud APIs & Zero Tracking" to "No hidden analytics SDKs, no ads, and no paid AI subscription keys.",
                 ),
             )
         }

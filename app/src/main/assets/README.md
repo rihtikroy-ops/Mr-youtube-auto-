@@ -32,11 +32,11 @@ Only required for logging into your own YouTube channel (no billing card needed 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create a free project.
 2. Go to **APIs & Services → Library**, search **YouTube Data API v3**, and click **Enable**.
 3. Configure **OAuth Consent Screen** (External → fill App Name & email → add your Gmail under **Test Users**).
-4. Go to **Credentials → Create Credentials → OAuth Client ID**.
-   - Application type: **Desktop app** (or **Web application** with redirect URI `mryoutubeauto://oauth2callback`).
+4. Go to **Google Auth Platform → Clients → Create OAuth Client ID**.
+   - Application type: **Web application** with Authorised redirect URI `http://localhost:8787/oauth2callback` (leave JavaScript origins empty) — **OR** **Desktop app** (no redirect URI field needed). Do **not** choose **Android**.
 5. Download `client_secret.json`.
 6. Open **Mr YouTube Auto → Setup Tab → Import JSON**, then tap **Connect YT**.
-   - If your browser redirects to a URL containing `?code=...`, you can also paste that URL/code into the **Manual OAuth Code** fallback field in Setup.
+   - After signing in, your browser redirects to `http://localhost:8787/oauth2callback?code=...&state=...`. Tap **Return to Mr YouTube Auto** (if Termux is running) or copy the full URL and paste it into **Manual OAuth** in Setup.
 
 ## Open-Source Stack & Sources
 - `ggerganov/llama.cpp` — Qwen 2.5 3B GGUF runner

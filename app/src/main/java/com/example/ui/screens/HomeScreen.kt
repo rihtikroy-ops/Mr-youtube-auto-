@@ -200,7 +200,11 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Qwen 3B • Piper • Whisper • SD 1.5 • FFmpeg",
+                            text = if (settings.resolvedEngineMode() == com.example.data.preferences.EngineMode.TERMUX) {
+                                "Termux Mode • Qwen 3B • Piper • Whisper • SD 1.5"
+                            } else {
+                                "Termux-Free Inbuilt • TTS • MediaCodec MP4 • Hybrid AI"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -364,11 +368,17 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val engineMode = settings.resolvedEngineMode()
+                val engineOk = transient.bridgeHealth.online || engineMode != com.example.data.preferences.EngineMode.TERMUX
                 MetricGlassTile(
-                    title = "Termux Bridge",
-                    value = if (transient.bridgeHealth.online) "ONLINE" else "OFFLINE",
-                    icon = if (transient.bridgeHealth.online) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                    accent = if (transient.bridgeHealth.online) NeonMint else NeonAmber,
+                    title = if (transient.bridgeHealth.online) "Termux AI" else "Shorts Engine",
+                    value = when {
+                        transient.bridgeHealth.online -> "ONLINE"
+                        engineMode == com.example.data.preferences.EngineMode.TERMUX -> "OFFLINE"
+                        else -> "INBUILT OK"
+                    },
+                    icon = if (engineOk) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                    accent = if (engineOk) NeonMint else NeonAmber,
                     onClick = onRefreshBridge,
                     modifier = Modifier.weight(1f),
                 )

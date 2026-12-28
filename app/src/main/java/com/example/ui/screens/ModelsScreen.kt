@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +60,7 @@ fun ModelsScreen(
     transient: MainTransientState,
     formatBytes: (Long) -> String,
     onDownloadModel: (ModelAssetEntity) -> Unit,
+    onCancelDownload: (ModelAssetEntity) -> Unit,
     onDeleteModel: (ModelAssetEntity) -> Unit,
     onPreviewScript: (String) -> Unit,
     onExportScript: (String) -> Unit,
@@ -81,14 +83,14 @@ fun ModelsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("FIRST-RUN AUTO-INSTALLER", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
+                    Text("UNIFIED TERMUX AUTO-INSTALLER", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
                     Text("On-Device Models", style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
                 }
                 LiquidInfoButton(topic = InfoGuideTopic.LOCAL_MODELS, onClick = onShowInfo)
             }
         }
 
-        // Storage Health Meter
+        // Storage & Download Target Banner
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,
@@ -121,15 +123,19 @@ fun ModelsScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Recommended >= 7.0 GB free for Qwen 2.5 3B + SD 1.5 + Whisper + Piper + FFmpeg outputs.",
+                        text = if (transient.bridgeHealth.online) {
+                            "Termux Bridge ONLINE — downloads save straight into ~/mr_youtube_auto/models/ so Termux can run them immediately!"
+                        } else {
+                            "Termux offline — start orchestrator.py first so downloads go straight into Termux (avoids Android Scoped Storage isolation)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = if (transient.bridgeHealth.online) NeonMint else NeonAmber,
                     )
                 }
             }
         }
 
-        // Bundled Termux Auto-Setup Scripts (Preview + Real SAF Export!)
+        // Bundled Termux Auto-Setup Scripts
         item {
             LiquidGlassCard(
                 cornerRadius = 22.dp,
@@ -200,10 +206,11 @@ fun ModelsScreen(
             } else 0f
             val accent = when (status) {
                 ModelStatus.VERIFIED -> NeonMint
-                ModelStatus.DOWNLOADING -> NeonCyan
+                ModelStatus.DOWNLOADING, ModelStatus.VERIFYING -> NeonCyan
                 ModelStatus.FAILED -> NeonCrimson
                 else -> NeonViolet
             }
+            val inTermux = model.localPath.contains("mr_youtube_auto")
 
             LiquidGlassCard(
                 cornerRadius = 22.dp,
@@ -237,14 +244,17 @@ fun ModelsScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BadgePill(label = formatBytes(model.sizeBytes), color = NeonCyan)
-                        BadgePill(label = "Peak ~${model.ramFootprintMb} MB RAM", color = NeonViolet, icon = true)
-                        BadgePill(label = status.name.replace("_", " "), color = accent)
+                        BadgePill(label = "Peak ~${model.ramFootprintMb} MB", color = NeonViolet, icon = true)
+                        BadgePill(
+                            label = if (status == ModelStatus.VERIFIED && inTermux) "TERMUX READY" else status.name.replace("_", " "),
+                            color = if (status == ModelStatus.VERIFIED && !inTermux) NeonAmber else accent,
+                        )
                     }
 
-                    if (status == ModelStatus.DOWNLOADING || status == ModelStatus.VERIFIED) {
+                    if (status == ModelStatus.DOWNLOADING || status == ModelStatus.VERIFYING || status == ModelStatus.VERIFIED) {
                         Spacer(modifier = Modifier.height(10.dp))
                         LiquidProgressBar(
-                            progress = if (status == ModelStatus.VERIFIED) 1f else progress,
+                            progress = if (status == ModelStatus.VERIFIED || status == ModelStatus.VERIFYING) 1f else progress,
                             startColor = NeonCyan,
                             endColor = accent,
                         )
@@ -253,17 +263,42 @@ fun ModelsScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     when (status) {
                         ModelStatus.VERIFIED -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = NeonMint, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = if (inTermux) NeonMint else NeonAmber, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Verified on device (${model.fileName})", style = MaterialTheme.typography.labelMedium, color = NeonMint)
+                            Text(
+                                text = if (inTermux) "Ready in Termux (${model.fileName})" else "Saved in app storage only — sync with Termux bridge",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (inTermux) NeonMint else NeonAmber,
+                            )
                         }
-                        ModelStatus.DOWNLOADING -> Text(
-                            text = "Downloading ${formatBytes(model.downloadedBytes)} / ${formatBytes(model.sizeBytes)}...",
+                        ModelStatus.VERIFYING -> Text(
+                            text = "Verifying file integrity...",
                             style = MaterialTheme.typography.labelMedium,
                             color = NeonCyan,
                         )
+                        ModelStatus.DOWNLOADING -> Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "${formatBytes(model.downloadedBytes)} / ${formatBytes(model.sizeBytes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = NeonCyan,
+                                modifier = Modifier.weight(1f),
+                            )
+                            LiquidNeonButton(
+                                text = "Cancel",
+                                icon = Icons.Rounded.Stop,
+                                accentStart = NeonCrimson,
+                                accentEnd = NeonAmber,
+                                testTag = "cancel_model_${model.id}",
+                                onClick = { onCancelDownload(model) },
+                                modifier = Modifier.weight(0.75f),
+                            )
+                        }
                         else -> LiquidNeonButton(
-                            text = if (status == ModelStatus.FAILED) "Retry Download" else "Download Model",
+                            text = if (status == ModelStatus.FAILED) "Retry Download" else if (transient.bridgeHealth.online) "Download to Termux" else "Download Model",
                             icon = Icons.Rounded.CloudDownload,
                             accentStart = NeonCyan,
                             accentEnd = NeonViolet,

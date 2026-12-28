@@ -188,91 +188,180 @@ object LiveDiagnosticsEngine {
             fixTarget = FixActionTarget.OPEN_PIPELINE,
         )
 
-        // 5. Termux Local AI Bridge
+        // 5. Execution Engine (Inbuilt Native vs Optional Termux Bridge)
+        val engineMode = settings.resolvedEngineMode()
+        val termuxRequired = engineMode == com.example.data.preferences.EngineMode.TERMUX
         checks += HealthCheckItem(
             id = "bridge",
-            title = "Termux AI Bridge (127.0.0.1)",
+            title = if (termuxRequired) "Termux AI Bridge (127.0.0.1)" else "Video Engine (${engineMode.shortLabel})",
             category = "Runtime",
-            state = if (bridge.online) HealthState.OK else HealthState.ERROR,
-            detail = if (bridge.online) {
-                "ONLINE • Ping ${if (telemetry.bridgeLatencyMs >= 0) "${telemetry.bridgeLatencyMs}ms" else "ok"} • Active: ${bridge.activeModel}"
-            } else {
-                "OFFLINE (${bridge.error ?: "Unreachable"})"
+            state = when {
+                bridge.online -> HealthState.OK
+                !termuxRequired -> HealthState.OK
+                else -> HealthState.ERROR
             },
-            whyIssue = "The local Python server orchestrator.py is not running inside Termux at ${settings.termuxBridgeUrl}.",
-            howToFix = "Install Termux from F-Droid, export setup.sh & orchestrator.py, run setup.sh, then start: python ~/mr_youtube_auto/orchestrator.py",
-            fixLabel = "Termux Guide",
-            fixTarget = FixActionTarget.OPEN_TERMUX_GUIDE,
+            detail = when {
+                bridge.online -> "TERMUX ONLINE • Ping ${if (telemetry.bridgeLatencyMs >= 0) "${telemetry.bridgeLatencyMs}ms" else "ok"} • Active: ${bridge.activeModel}"
+                !termuxRequired -> "INBUILT READY • Zero Termux needed (TTS + MediaCodec MP4)"
+                else -> "OFFLINE (${bridge.error ?: "Unreachable"})"
+            },
+            whyIssue = if (termuxRequired) "Termux bridge is required only in Termux Only mode." else "Inbuilt Android Engine runs all 7 stages without Termux.",
+            howToFix = "Switch to Hybrid Auto or Inbuilt Only in Setup, or optionally start the Termux bridge.",
+            fixLabel = if (termuxRequired) "Open Setup" else "",
+            fixTarget = if (termuxRequired) FixActionTarget.OPEN_SETUP_BRIDGE else FixActionTarget.NONE,
+            required = termuxRequired,
         )
 
         // 6. Qwen 2.5 3B LLM
-        val qwenReady = bridge.qwenReady || hasModel("qwen_2_5_3b_q4")
+        val qwenInTermux = bridge.qwenReady
+        val qwenInApp = hasModel("qwen_2_5_3b_q4")
         checks += HealthCheckItem(
             id = "qwen",
             title = "Qwen 2.5 3B Script Model",
-            category = "AI Model",
-            state = if (qwenReady) HealthState.OK else HealthState.ERROR,
-            detail = if (qwenReady) "Ready (~1.93 GB Q4_K_M)" else "Not detected in Termux or app",
-            whyIssue = "Required by Stage 2 to write strict JSON titles, scripts, SEO tags, and scene prompts.",
-            howToFix = "Download from the Models tab or run setup.sh inside Termux.",
+            category = if (termuxRequired) "AI Model" else "Optional (Termux)",
+            state = when {
+                qwenInTermux -> HealthState.OK
+                qwenInApp -> HealthState.WARNING
+                !termuxRequired -> HealthState.OPTIONAL_MISSING
+                else -> HealthState.ERROR
+            },
+            detail = when {
+                qwenInTermux -> "Ready in Termux (~1.93 GB Q4_K_M)"
+                qwenInApp -> "In app storage only — sync to Termux"
+                !termuxRequired -> "Optional — Inbuilt Script Engine active"
+                else -> "Not detected in Termux or app"
+            },
+            whyIssue = if (qwenInApp && !qwenInTermux) "Termux cannot read Android app-private storage directly." else "Used only when Termux bridge is online.",
+            howToFix = "Start Termux bridge and download from Models tab (syncs straight into ~/mr_youtube_auto/models/) or stay on Inbuilt Engine.",
             fixLabel = "Open Models",
             fixTarget = FixActionTarget.OPEN_MODELS,
+            required = termuxRequired,
         )
 
-        // 7. Piper TTS
-        val piperReady = bridge.piperReady || (hasModel("piper_voice_onnx") && hasModel("piper_voice_config"))
+        // 7. Piper TTS (English)
+        val piperInTermux = bridge.piperReady
+        val piperInApp = hasModel("piper_voice_onnx") && hasModel("piper_voice_config")
         checks += HealthCheckItem(
             id = "piper",
-            title = "Piper TTS Voice Model",
-            category = "AI Model",
-            state = if (piperReady) HealthState.OK else HealthState.ERROR,
-            detail = if (piperReady) "Ready (ONNX + JSON)" else "Missing voice model or config",
-            whyIssue = "Required by Stage 3 to synthesize offline narration into voiceover.wav.",
-            howToFix = "Download both Piper ONNX and Config JSON in Models tab, or run setup.sh in Termux.",
+            title = "Piper TTS English Voice",
+            category = if (termuxRequired) "AI Model" else "Optional (Termux)",
+            state = when {
+                piperInTermux -> HealthState.OK
+                piperInApp -> HealthState.WARNING
+                !termuxRequired -> HealthState.OPTIONAL_MISSING
+                else -> HealthState.ERROR
+            },
+            detail = when {
+                piperInTermux -> "Ready in Termux (ONNX + JSON)"
+                piperInApp -> "In app storage only — sync to Termux"
+                !termuxRequired -> "Optional — Android built-in TTS active"
+                else -> "Missing voice model or config"
+            },
+            whyIssue = if (termuxRequired) "Required by Stage 3 in Termux Only mode." else "Android TextToSpeech handles narration without Termux.",
+            howToFix = "Download both Piper ONNX and Config JSON in Models tab (with Termux online), or stay on Inbuilt Engine.",
             fixLabel = "Open Models",
             fixTarget = FixActionTarget.OPEN_MODELS,
+            required = termuxRequired,
+        )
+
+        // 7b. Piper TTS (Hindi Optional — required only if HINDI/BILINGUAL selected in Termux mode)
+        val needsHindi = termuxRequired && (settings.languageMode == "HINDI" || settings.languageMode == "BILINGUAL")
+        val hiInTermux = bridge.piperHiReady
+        checks += HealthCheckItem(
+            id = "piper_hi",
+            title = "Piper TTS Hindi Voice",
+            category = if (needsHindi) "AI Model" else "Optional",
+            state = when {
+                hiInTermux -> HealthState.OK
+                needsHindi -> HealthState.WARNING
+                else -> HealthState.OPTIONAL_MISSING
+            },
+            detail = when {
+                hiInTermux -> "Ready in Termux (hi_IN-rohan-medium)"
+                needsHindi -> "Recommended for ${settings.languageMode} mode"
+                !termuxRequired -> "Optional — Android Hindi TTS used"
+                else -> "Optional (English mode active)"
+            },
+            whyIssue = "Without the Hindi ONNX voice, Hindi/Bilingual scripts fall back to the English voice in Termux mode.",
+            howToFix = "Download 'Piper TTS Hindi Rohan Medium' + config from Models tab (or run setup.sh).",
+            fixLabel = "Open Models",
+            fixTarget = FixActionTarget.OPEN_MODELS,
+            required = needsHindi,
         )
 
         // 8. Whisper.cpp
-        val whisperReady = bridge.whisperReady || hasModel("whisper_tiny")
+        val whisperInTermux = bridge.whisperReady
+        val whisperInApp = hasModel("whisper_tiny")
         checks += HealthCheckItem(
             id = "whisper",
             title = "Whisper.cpp Tiny (Captions)",
-            category = "AI Model",
-            state = if (whisperReady) HealthState.OK else HealthState.ERROR,
-            detail = if (whisperReady) "Ready (ggml-tiny.bin)" else "Not downloaded",
-            whyIssue = "Required by Stage 4 to transcribe voiceover.wav into .srt subtitle timestamps.",
-            howToFix = "Download Whisper Tiny in the Models tab or run setup.sh in Termux.",
+            category = if (termuxRequired) "AI Model" else "Optional (Termux)",
+            state = when {
+                whisperInTermux -> HealthState.OK
+                whisperInApp -> HealthState.WARNING
+                !termuxRequired -> HealthState.OPTIONAL_MISSING
+                else -> HealthState.ERROR
+            },
+            detail = when {
+                whisperInTermux -> "Ready in Termux (ggml-tiny.bin)"
+                whisperInApp -> "In app storage only — sync to Termux"
+                !termuxRequired -> "Optional — Synced SRT generator active"
+                else -> "Not downloaded"
+            },
+            whyIssue = if (termuxRequired) "Required by Stage 4 in Termux Only mode." else "Inbuilt Engine aligns SRT captions directly to TTS duration.",
+            howToFix = "Download Whisper Tiny in the Models tab (with Termux online) or stay on Inbuilt Engine.",
             fixLabel = "Open Models",
             fixTarget = FixActionTarget.OPEN_MODELS,
+            required = termuxRequired,
         )
 
         // 9. Stable Diffusion 1.5
-        val sdReady = bridge.sdReady || hasModel("sd_1_5_q4")
+        val sdInTermux = bridge.sdReady
+        val sdInApp = hasModel("sd_1_5_q4")
         checks += HealthCheckItem(
             id = "sd15",
             title = "SD 1.5 Quantized (Visuals)",
-            category = "AI Model",
-            state = if (sdReady) HealthState.OK else HealthState.ERROR,
-            detail = if (sdReady) "Ready (Q4_0 GGUF)" else "Not downloaded",
-            whyIssue = "Required by Stage 5 to render 6–8 vertical 9:16 scene images and the thumbnail background.",
-            howToFix = "Download SD 1.5 Quantized in the Models tab or copy the GGUF file into ~/mr_youtube_auto/models/.",
+            category = if (termuxRequired) "AI Model" else "Optional (Termux)",
+            state = when {
+                sdInTermux -> HealthState.OK
+                sdInApp -> HealthState.WARNING
+                !termuxRequired -> HealthState.OPTIONAL_MISSING
+                else -> HealthState.ERROR
+            },
+            detail = when {
+                sdInTermux -> "Ready in Termux (Q4_0 GGUF)"
+                sdInApp -> "In app storage only — sync to Termux"
+                !termuxRequired -> "Optional — Procedural 9:16 visuals active"
+                else -> "Not downloaded"
+            },
+            whyIssue = if (termuxRequired) "Required by Stage 5 in Termux Only mode." else "Inbuilt Engine draws 6 vertical Ken Burns scenes + thumbnail.",
+            howToFix = "Download SD 1.5 Quantized in Models tab (with Termux online) or stay on Inbuilt Engine.",
             fixLabel = "Open Models",
             fixTarget = FixActionTarget.OPEN_MODELS,
+            required = termuxRequired,
         )
 
         // 10. FFmpeg & yt-dlp
         val cliReady = bridge.ffmpegReady && bridge.ytdlpReady
         checks += HealthCheckItem(
             id = "cli_tools",
-            title = "FFmpeg & yt-dlp Binaries",
+            title = if (termuxRequired) "FFmpeg & yt-dlp Binaries" else "MediaCodec & YouTube API",
             category = "Runtime",
-            state = if (cliReady) HealthState.OK else HealthState.ERROR,
-            detail = "FFmpeg: ${if (bridge.ffmpegReady) "OK" else "Missing"} • yt-dlp: ${if (bridge.ytdlpReady) "OK" else "Missing"}",
+            state = when {
+                cliReady -> HealthState.OK
+                !termuxRequired -> HealthState.OK
+                else -> HealthState.ERROR
+            },
+            detail = if (!termuxRequired) {
+                "Android MediaCodec MP4 + YouTube Data API READY"
+            } else {
+                "FFmpeg: ${if (bridge.ffmpegReady) "OK" else "Missing"} • yt-dlp: ${if (bridge.ytdlpReady) "OK" else "Missing"}"
+            },
             whyIssue = if (!bridge.online) "Termux bridge is offline so binaries cannot be verified." else "One or both CLI binaries are missing inside Termux.",
-            howToFix = "Run inside Termux: pkg install -y ffmpeg && pip install yt-dlp",
-            fixLabel = "Setup Bridge",
-            fixTarget = FixActionTarget.OPEN_SETUP_BRIDGE,
+            howToFix = "Use Hybrid Auto / Inbuilt Only (no Termux needed), or run setup.sh in Termux.",
+            fixLabel = if (termuxRequired) "Setup Bridge" else "",
+            fixTarget = if (termuxRequired) FixActionTarget.OPEN_SETUP_BRIDGE else FixActionTarget.NONE,
+            required = termuxRequired,
         )
 
         // 11. Optional BGM Track
@@ -422,32 +511,38 @@ object LiveDiagnosticsEngine {
         isRunning: Boolean,
         latestVideo: VideoRecordEntity?,
         bridgeActiveModel: String,
+        checkpointStageName: String = "",
+        bridgeSubDetail: String = "",
     ): List<PipelineArtifactStatus> {
         val currentOrder = if (isRunning) activeStage.order else 0
-        val hasCompletedVideo = latestVideo != null
+        val ckptOrder = runCatching { PipelineStage.valueOf(checkpointStageName).order }.getOrDefault(0)
+        val hasCompletedVideo = latestVideo != null && ckptOrder == 0
         val specs = listOf(
             Triple(1, "Trending Research Data", "yt-dlp + Room SQLite"),
             Triple(2, "Script & SEO JSON", "Qwen 2.5 3B GGUF (~2.35 GB RAM)"),
             Triple(3, "Narration Audio (.wav)", "Piper TTS ONNX (~320 MB RAM)"),
             Triple(4, "Auto-Captions (.srt)", "whisper.cpp tiny (~390 MB RAM)"),
             Triple(5, "6–8 Scene Images & Thumbnail", "SD 1.5 Q4 + Canvas (~2.6 GB RAM)"),
-            Triple(6, "Final 1080×1920 MP4 Video", "FFmpeg Ken Burns + BGM"),
+            Triple(6, "Final 1080×1920 MP4 Video", "FFmpeg xfade + grain + loudnorm"),
             Triple(7, "YouTube Upload & Schedule", "Data API v3 OAuth 2.0"),
         )
         return specs.map { (order, name, res) ->
             val completed = when {
                 isRunning -> currentOrder > order
+                ckptOrder > 0 -> order <= ckptOrder
                 hasCompletedVideo -> if (order == 7) !latestVideo!!.videoId.startsWith("local_") else true
                 else -> false
             }
             val inProg = isRunning && currentOrder == order
             val remaining = !completed && !inProg
             val detail = when {
+                inProg && bridgeSubDetail.isNotBlank() && bridgeSubDetail != "Ready" -> bridgeSubDetail
                 inProg -> "Active now (Model: $bridgeActiveModel)"
+                ckptOrder > 0 && completed -> "Saved in checkpoint (ready to resume)"
                 completed && order == 7 && latestVideo != null -> "Uploaded: ${latestVideo.videoId}"
                 completed && order == 6 && latestVideo != null -> "Saved: ${latestVideo.localVideoPath.substringAfterLast('/').ifBlank { "short_final.mp4" }}"
                 completed && order == 2 && latestVideo != null -> latestVideo.title.take(42)
-                completed -> "Completed"
+                completed -> "Completed in latest run"
                 order == 7 && hasCompletedVideo && latestVideo!!.videoId.startsWith("local_") -> "Pending YouTube OAuth connection"
                 else -> "Waiting in queue"
             }

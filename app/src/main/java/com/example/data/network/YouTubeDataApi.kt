@@ -52,6 +52,18 @@ data class YouTubeVideoStats(
     val commentCount: String? = "0",
 )
 
+@JsonClass(generateAdapter = true)
+data class YouTubeSearchResponse(val items: List<YouTubeSearchItem> = emptyList())
+
+@JsonClass(generateAdapter = true)
+data class YouTubeSearchItem(
+    val id: YouTubeSearchId = YouTubeSearchId(),
+    val snippet: YouTubeVideoSnippet = YouTubeVideoSnippet(),
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeSearchId(val videoId: String? = null)
+
 interface YouTubeDataApi {
     @GET("youtube/v3/channels")
     suspend fun getMyChannel(
@@ -59,6 +71,17 @@ interface YouTubeDataApi {
         @Query("part") part: String = "snippet,statistics",
         @Query("mine") mine: Boolean = true,
     ): Response<YouTubeChannelResponse>
+
+    @GET("youtube/v3/search")
+    suspend fun searchTrendingShorts(
+        @Header("Authorization") bearer: String,
+        @Query("part") part: String = "snippet",
+        @Query("q") query: String,
+        @Query("type") type: String = "video",
+        @Query("videoDuration") videoDuration: String = "short",
+        @Query("order") order: String = "viewCount",
+        @Query("maxResults") maxResults: Int = 8,
+    ): Response<YouTubeSearchResponse>
 
     @GET("youtube/v3/videos")
     suspend fun getVideoStatistics(

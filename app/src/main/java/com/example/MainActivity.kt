@@ -1,17 +1,22 @@
 package com.example
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
@@ -60,6 +65,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -73,7 +79,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.engine.TermuxAutomationManager
+import com.example.data.engine.TermuxConsoleBus
 import com.example.ui.MainViewModel
 import com.example.ui.components.InfoGuideDialog
 import com.example.ui.components.LiquidBottomBar
@@ -123,13 +134,19 @@ class MainActivity : ComponentActivity() {
         handleOAuthIntent(intent)
     }
 
+    private var lastHandledOAuthUri: String? = null
+
     private fun handleOAuthIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "mryoutubeauto" && data.host == "oauth2callback") {
-            val code = data.getQueryParameter("code")
-            if (!code.isNullOrBlank()) {
-                viewModel.handleOAuthRedirect(code)
-            }
+            val uriStr = data.toString()
+            // Consume once: clear Intent data so Android activity/process recreation never replays a spent code
+            intent.data = null
+            setIntent(intent)
+            if (uriStr == lastHandledOAuthUri) return
+            lastHandledOAuthUri = uriStr
+            // Pass the full URI so YouTubeOAuthManager can verify CSRF state as well as extract code
+            viewModel.handleOAuthRedirect(uriStr)
         }
     }
 }
@@ -146,12 +163,34 @@ private val navItems = listOf(
 @Composable
 private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val runs by viewModel.runs.collectAsStateWithLifecycle()
     val transient by viewModel.transient.collectAsStateWithLifecycle()
+    val termuxConsole by TermuxConsoleBus.state.collectAsStateWithLifecycle()
+
+    // Lifecycle-aware polling gate (pauses 2s telemetry loop in background)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setForegroundActive(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setForegroundActive(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Zero-permission Android Photo Picker for Thumbnail Studio background
+    val pickThumbnailBgLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) viewModel.setThumbnailBackgroundUri(uri)
+    }
 
     // Zero-permission SAF picker for Google Cloud client_secret.json
     val importSecretLauncher = rememberLauncherForActivityResult(
@@ -178,10 +217,45 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
         }
     }
 
+    // Zero-permission SAF saver for Termux & pipeline diagnostics bug report
+    val saveBugReportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val report = viewModel.buildCurrentBugReport()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(report.toByteArray(Charsets.UTF_8))
+                } ?: error("Could not open selected destination")
+            }.onSuccess {
+                viewModel.setTermuxStatus("Bug report saved! Share it anytime for troubleshooting.")
+            }.onFailure { err ->
+                viewModel.setTermuxStatus("Failed to save bug report: ${err.message}")
+            }
+        }
+    }
+
     // Request POST_NOTIFICATIONS gracefully on Android 13+
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { /* Graceful no-op if denied */ }
+
+    // Request Termux RUN_COMMAND permission on tap and immediately launch auto-setup if granted
+    val termuxPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshTermuxReadiness()
+        if (granted) {
+            val result = TermuxAutomationManager.runFullAutoSetup(context)
+            viewModel.handleTermuxLaunchResult(result)
+        } else {
+            viewModel.setTermuxStatus(
+                "Permission denied. Open App Info → Permissions → allow 'Run commands in Termux', or use the 1-time Unlock command.",
+                showUnlockHelper = true,
+            )
+            TermuxAutomationManager.openAppSettings(context)
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -194,7 +268,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Launch real browser OAuth 2.0 consent URI when prepared
     LaunchedEffect(transient.pendingOAuthUri) {
         transient.pendingOAuthUri?.let { uri ->
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
@@ -202,7 +275,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Auto-hide transient status banner
     LaunchedEffect(transient.statusBanner) {
         if (transient.statusBanner != null) {
             delay(3600L)
@@ -210,7 +282,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Back gesture returns secondary tabs to Home
     BackHandler(enabled = !transient.showTutorialOverlay && !transient.showAboutScreen && transient.selectedTab != 0) {
         viewModel.selectTab(0)
     }
@@ -244,7 +315,7 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                             onOpenNicheDialog = viewModel::openNicheDialog,
                             onShowInfo = viewModel::showInfoGuide,
                             onToggleAutomation = viewModel::toggleDailyAutomation,
-                            onRunNow = viewModel::runPipelineNow,
+                            onRunNow = { viewModel.runPipelineNow(resumeCheckpoint = false) },
                             onConnectYouTube = viewModel::prepareYouTubeOAuth,
                             onOpenModels = { viewModel.selectTab(3) },
                             onOpenHistory = { viewModel.selectTab(4) },
@@ -261,16 +332,27 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                             transient = transient,
                             formatBytes = viewModel::formatBytes,
                             onRefreshNow = viewModel::refreshStorageAndBridge,
-                            onRunPipeline = viewModel::runPipelineNow,
+                            onRunPipeline = { viewModel.runPipelineNow(resumeCheckpoint = false) },
+                            onResumeCheckpoint = { viewModel.runPipelineNow(resumeCheckpoint = true) },
+                            onCancelPipeline = viewModel::cancelPipeline,
                             onFixTarget = viewModel::handleFixTarget,
                             onClearLogs = viewModel::clearLogs,
                         )
                         2 -> PipelineScreen(
+                            settings = settings,
                             transient = transient,
                             logs = logs,
-                            onRunNow = viewModel::runPipelineNow,
+                            onRunNow = { viewModel.runPipelineNow(resumeCheckpoint = false) },
+                            onResumeCheckpoint = { viewModel.runPipelineNow(resumeCheckpoint = true) },
+                            onCancelPipeline = viewModel::cancelPipeline,
+                            onClearCheckpoint = viewModel::clearCheckpoint,
                             onRefreshBridge = viewModel::refreshStorageAndBridge,
                             onClearLogs = viewModel::clearLogs,
+                            onPickThumbnailBg = {
+                                pickThumbnailBgLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
                             onRenderThumbnail = viewModel::renderPreviewThumbnail,
                             onValidateJson = viewModel::validateJsonSample,
                             onShowInfo = viewModel::showInfoGuide,
@@ -280,6 +362,7 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                             transient = transient,
                             formatBytes = viewModel::formatBytes,
                             onDownloadModel = viewModel::downloadModel,
+                            onCancelDownload = viewModel::cancelModelDownload,
                             onDeleteModel = viewModel::deleteModel,
                             onPreviewScript = viewModel::previewBundledScript,
                             onExportScript = viewModel::requestExportScript,
@@ -289,11 +372,63 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                             videos = videos,
                             partTwoThreshold = settings.partTwoViewThreshold,
                             onSyncStats = viewModel::refreshYouTubeStats,
-                            onRunPipeline = viewModel::runPipelineNow,
+                            onRunPipeline = { viewModel.runPipelineNow(resumeCheckpoint = false) },
+                            onUploadLocalVideo = viewModel::uploadLocalVideo,
+                            onDeleteVideo = viewModel::deleteVideo,
+                            onOpenUrl = { url ->
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            },
                             onShowInfo = viewModel::showInfoGuide,
                         )
                         else -> SetupGuideScreen(
                             settings = settings,
+                            termuxReadiness = transient.termuxReadiness,
+                            bridgeHealth = transient.bridgeHealth,
+                            consoleState = termuxConsole,
+                            termuxStatusMessage = transient.termuxStatusMessage,
+                            showTermuxUnlockHelper = transient.showTermuxUnlockHelper,
+                            onSelectEngineMode = viewModel::updateEngineMode,
+                            onOpenHomeNiche = {
+                                viewModel.selectTab(0)
+                                viewModel.openNicheDialog()
+                            },
+                            onOpenModels = { viewModel.selectTab(3) },
+                            onRunFullAutoSetup = {
+                                val res = TermuxAutomationManager.runFullAutoSetup(context)
+                                viewModel.handleTermuxLaunchResult(res)
+                            },
+                            onAutoStartBridge = {
+                                val res = TermuxAutomationManager.autoStartBridge(context)
+                                viewModel.handleTermuxLaunchResult(res)
+                            },
+                            onRequestTermuxPermission = {
+                                termuxPermLauncher.launch(TermuxAutomationManager.PERMISSION_RUN_COMMAND)
+                            },
+                            onClearConsole = TermuxConsoleBus::clear,
+                            onCopyBugReport = {
+                                val report = viewModel.buildCurrentBugReport()
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Mr YouTube Auto Bug Report", report))
+                                viewModel.setTermuxStatus("Bug report copied! Paste it anywhere to share.")
+                            },
+                            onSaveBugReport = {
+                                saveBugReportLauncher.launch("mr_youtube_auto_bug_report.txt")
+                            },
+                            onCopyUnlockAndOpenTermux = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        "Termux Unlock Command",
+                                        TermuxAutomationManager.ONE_TIME_UNLOCK_COMMAND,
+                                    ),
+                                )
+                                viewModel.setTermuxStatus(
+                                    "Unlock command copied! Paste it in Termux & press Enter once, then return and tap Run Full Auto-Setup.",
+                                    showUnlockHelper = true,
+                                )
+                                TermuxAutomationManager.openTermux(context)
+                            },
+                            onOpenFDroid = { TermuxAutomationManager.openFDroid(context) },
                             onImportClientSecret = {
                                 importSecretLauncher.launch(arrayOf("application/json", "*/*"))
                             },
@@ -305,6 +440,21 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                             onUpdateBgmPath = viewModel::updateBgmPath,
                             onPreviewScript = viewModel::previewBundledScript,
                             onExportScript = viewModel::requestExportScript,
+                            onOpenBatterySettings = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                    )
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                                    }
+                                }
+                            },
+                            onLaunchTermux = { TermuxAutomationManager.openTermux(context) },
+                            onOpenUrl = { url ->
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            },
                             onOpenTutorial = viewModel::openTutorial,
                             onOpenAbout = viewModel::openAbout,
                             onShowInfo = viewModel::showInfoGuide,
@@ -313,7 +463,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                 }
             }
 
-            // Floating gooey liquid bottom navigation dock
             LiquidBottomBar(
                 items = navItems,
                 selectedIndex = transient.selectedTab,
@@ -321,7 +470,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            // Transient neon toast pill
             AnimatedVisibility(
                 visible = transient.statusBanner != null,
                 enter = fadeIn(),
@@ -346,7 +494,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                 }
             }
 
-            // Bundled Script Viewer Dialog
             if (transient.exportedScriptPreview != null && transient.exportedScriptName != null) {
                 ScriptPreviewDialog(
                     fileName = transient.exportedScriptName.orEmpty(),
@@ -355,7 +502,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                 )
             }
 
-            // Channel Niche Blueprint Dialog
             if (transient.showNicheDialog) {
                 NicheConfigDialog(
                     current = settings,
@@ -364,7 +510,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                 )
             }
 
-            // Step-by-Step (i) Info Guide Dialog
             transient.activeInfoGuide?.let { topic ->
                 InfoGuideDialog(
                     topic = topic,
@@ -375,7 +520,6 @@ private fun MrYouTubeAutoRoot(viewModel: MainViewModel) {
                 )
             }
 
-            // First-launch Full Interactive Tutorial (Clean English)
             TutorialOverlay(
                 visible = transient.showTutorialOverlay,
                 onDismiss = viewModel::dismissTutorial,

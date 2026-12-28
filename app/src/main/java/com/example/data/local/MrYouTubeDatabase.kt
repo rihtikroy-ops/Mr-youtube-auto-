@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -12,7 +14,7 @@ import androidx.room.RoomDatabase
         PipelineLogEntity::class,
         PipelineRunEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class MrYouTubeDatabase : RoomDatabase() {
@@ -25,13 +27,22 @@ abstract class MrYouTubeDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MrYouTubeDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE video_records ADD COLUMN engineSource TEXT NOT NULL DEFAULT 'TERMUX'")
+            }
+        }
+
         fun getInstance(context: Context): MrYouTubeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     MrYouTubeDatabase::class.java,
                     "mr_youtube_auto.db",
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
 
@@ -82,14 +93,36 @@ abstract class MrYouTubeDatabase : RoomDatabase() {
             ),
             ModelAssetEntity(
                 id = "piper_voice_config",
-                name = "Piper TTS Voice Config (JSON)",
+                name = "Piper TTS English Config (JSON)",
                 category = "Offline Voiceover",
                 repoUrl = "https://github.com/rhasspy/piper",
                 downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
                 fileName = "en_US-lessac-medium.onnx.json",
                 sizeBytes = 4_900L,
                 ramFootprintMb = 16,
-                description = "Phoneme & pacing metadata paired with the Piper ONNX voice model.",
+                description = "Phoneme & pacing metadata paired with the English Piper ONNX voice model.",
+            ),
+            ModelAssetEntity(
+                id = "piper_voice_hi_onnx",
+                name = "Piper TTS Hindi Rohan Medium (ONNX)",
+                category = "Offline Voiceover (Hindi)",
+                repoUrl = "https://github.com/rhasspy/piper",
+                downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx",
+                fileName = "hi_IN-rohan-medium.onnx",
+                sizeBytes = 63_200_000L,
+                ramFootprintMb = 320,
+                description = "Optional offline Hindi narration voice used automatically when script language is HINDI or BILINGUAL.",
+            ),
+            ModelAssetEntity(
+                id = "piper_voice_hi_config",
+                name = "Piper TTS Hindi Config (JSON)",
+                category = "Offline Voiceover (Hindi)",
+                repoUrl = "https://github.com/rhasspy/piper",
+                downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx.json",
+                fileName = "hi_IN-rohan-medium.onnx.json",
+                sizeBytes = 4_900L,
+                ramFootprintMb = 16,
+                description = "Phoneme & pacing metadata paired with the Hindi Piper ONNX voice model.",
             ),
         )
     }

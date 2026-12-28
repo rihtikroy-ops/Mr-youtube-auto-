@@ -1,10 +1,17 @@
 package com.example.ui
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.engine.FixActionTarget
+import com.example.data.engine.LiveDiagnosticsEngine
+import com.example.data.engine.LiveTelemetrySnapshot
 import com.example.data.engine.OrchestratorResult
+import com.example.data.engine.TermuxAutomationManager
+import com.example.data.engine.TermuxLaunchResult
+import com.example.data.engine.TermuxReadiness
 import com.example.data.local.ModelAssetEntity
 import com.example.data.local.PipelineLogEntity
 import com.example.data.local.PipelineRunEntity
@@ -17,6 +24,7 @@ import com.example.data.network.OAuthClientConfig
 import com.example.data.preferences.AutomationSettings
 import com.example.data.repository.AutomationRepository
 import com.example.ui.components.InfoGuideTopic
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,11 +40,13 @@ data class MainTransientState(
     val activeInfoGuide: InfoGuideTopic? = null,
     val activeStage: PipelineStage = PipelineStage.IDLE,
     val isPipelineRunning: Boolean = false,
+    val isForegroundActive: Boolean = true,
     val bridgeHealth: BridgeHealthStatus = BridgeHealthStatus(online = false),
     val freeStorageBytes: Long = 0L,
     val totalStorageBytes: Long = 0L,
     val statusBanner: String? = null,
     val previewThumbnailPath: String? = null,
+    val previewBackgroundUri: Uri? = null,
     val previewHeadline: String = "WATCH TILL END",
     val previewScript: VideoScriptJson = VideoScriptValidator.sampleSchemaTemplate(),
     val jsonValidationMessage: String? = null,
@@ -44,10 +54,13 @@ data class MainTransientState(
     val exportedScriptPreview: String? = null,
     val exportedScriptName: String? = null,
     val pendingExportAssetName: String? = null,
-    val telemetry: com.example.data.engine.LiveTelemetrySnapshot = com.example.data.engine.LiveTelemetrySnapshot(),
+    val telemetry: LiveTelemetrySnapshot = LiveTelemetrySnapshot(),
     val ramHistory: List<Float> = emptyList(),
     val runStartedMillis: Long = 0L,
     val runElapsedSec: Long = 0L,
+    val termuxReadiness: TermuxReadiness = TermuxReadiness(installed = false, runCommandPermissionGranted = false),
+    val termuxStatusMessage: String? = null,
+    val showTermuxUnlockHelper: Boolean = false,
 )
 
 class MainViewModel(
@@ -73,13 +86,12 @@ class MainViewModel(
     val transient: StateFlow<MainTransientState> = _transient.asStateFlow()
 
     private var initialTutorialChecked = false
-    private var contextRef: android.content.Context? = null
+    private var contextRef: Context? = null
 
     init {
         refreshStorageAndBridge()
         viewModelScope.launch {
             repository.settings.collect { s ->
-                // Check once at app startup so tutorial never unexpectedly re-opens mid-session
                 if (!initialTutorialChecked) {
                     initialTutorialChecked = true
                     if (!s.tutorialCompleted) {
@@ -88,29 +100,97 @@ class MainViewModel(
                 }
             }
         }
+        // Lifecycle-aware polling: saves battery by pausing when app goes to background
         viewModelScope.launch {
             var tick = 0
             while (true) {
-                sampleTelemetryNow(checkBridge = tick % 2 == 0)
-                if (_transient.value.isPipelineRunning && _transient.value.runStartedMillis > 0L) {
-                    val elapsed = (System.currentTimeMillis() - _transient.value.runStartedMillis) / 1000L
-                    _transient.value = _transient.value.copy(runElapsedSec = elapsed.coerceAtLeast(0L))
+                if (_transient.value.isForegroundActive || _transient.value.isPipelineRunning) {
+                    sampleTelemetryNow(checkBridge = tick % 2 == 0)
+                    if (_transient.value.isPipelineRunning && _transient.value.runStartedMillis > 0L) {
+                        val elapsed = (System.currentTimeMillis() - _transient.value.runStartedMillis) / 1000L
+                        _transient.value = _transient.value.copy(runElapsedSec = elapsed.coerceAtLeast(0L))
+                    }
+                    tick++
                 }
-                tick++
-                kotlinx.coroutines.delay(2000L)
+                delay(2000L)
             }
         }
     }
 
-    fun attachContext(context: android.content.Context) {
+    fun attachContext(context: Context) {
         contextRef = context.applicationContext
+        refreshTermuxReadiness()
         sampleTelemetryNow(checkBridge = true)
+    }
+
+    fun refreshTermuxReadiness() {
+        val ctx = contextRef ?: return
+        val readiness = TermuxAutomationManager.getReadiness(ctx)
+        _transient.value = _transient.value.copy(termuxReadiness = readiness)
+    }
+
+    fun setTermuxStatus(message: String, showUnlockHelper: Boolean = false) {
+        _transient.value = _transient.value.copy(
+            termuxStatusMessage = message,
+            showTermuxUnlockHelper = showUnlockHelper,
+            statusBanner = message,
+        )
+    }
+
+    fun handleTermuxLaunchResult(result: TermuxLaunchResult, pollBridge: Boolean = true) {
+        refreshTermuxReadiness()
+        when (result) {
+            is TermuxLaunchResult.Launched -> {
+                _transient.value = _transient.value.copy(
+                    termuxStatusMessage = result.message,
+                    showTermuxUnlockHelper = false,
+                    statusBanner = result.message,
+                )
+                if (pollBridge) pollBridgeAfterLaunch()
+            }
+            is TermuxLaunchResult.NotInstalled -> {
+                setTermuxStatus("Termux is not installed yet. Install Termux from F-Droid first.")
+            }
+            is TermuxLaunchResult.PermissionMissing -> {
+                setTermuxStatus("Allow 'Run commands in Termux' permission once, then tap Run Auto-Setup.")
+            }
+            is TermuxLaunchResult.BlockedOrFailed -> {
+                setTermuxStatus(
+                    message = "Termux blocked the command. Paste the 1-time Unlock command below in Termux, then tap Run Auto-Setup again.",
+                    showUnlockHelper = true,
+                )
+            }
+        }
+    }
+
+    private fun pollBridgeAfterLaunch() {
+        viewModelScope.launch {
+            repeat(15) {
+                delay(2000L)
+                val health = repository.checkBridgeHealth()
+                if (health.online) {
+                    repository.syncTermuxModelStatuses()
+                    _transient.value = _transient.value.copy(
+                        bridgeHealth = health,
+                        termuxStatusMessage = "Termux bridge is ONLINE at 127.0.0.1:8787!",
+                        statusBanner = "Termux bridge connected!",
+                    )
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun setForegroundActive(active: Boolean) {
+        _transient.value = _transient.value.copy(isForegroundActive = active)
+        if (active) refreshTermuxReadiness()
+        if (active) sampleTelemetryNow(checkBridge = true)
     }
 
     private fun sampleTelemetryNow(checkBridge: Boolean) {
         val ctx = contextRef ?: return
         viewModelScope.launch {
-            val baseSnap = com.example.data.engine.LiveDiagnosticsEngine.sampleDeviceTelemetry(ctx)
+            val baseSnap = LiveDiagnosticsEngine.sampleDeviceTelemetry(ctx)
             val free = repository.downloader.availableStorageBytes()
             val total = repository.downloader.totalStorageBytes()
             var bridgeHealth = _transient.value.bridgeHealth
@@ -119,6 +199,9 @@ class MainViewModel(
                 val startNs = System.nanoTime()
                 bridgeHealth = repository.checkBridgeHealth()
                 latency = if (bridgeHealth.online) ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L) else -1L
+                if (bridgeHealth.online) {
+                    repository.syncTermuxModelStatuses()
+                }
             }
             val updatedSnap = baseSnap.copy(bridgeLatencyMs = latency)
             val nextHistory = (_transient.value.ramHistory + updatedSnap.deviceRamPercent).takeLast(24)
@@ -132,26 +215,26 @@ class MainViewModel(
         }
     }
 
-    fun handleFixTarget(target: com.example.data.engine.FixActionTarget) {
+    fun handleFixTarget(target: FixActionTarget) {
         when (target) {
-            com.example.data.engine.FixActionTarget.OPEN_NICHE -> {
+            FixActionTarget.OPEN_NICHE -> {
                 selectTab(0)
                 openNicheDialog()
             }
-            com.example.data.engine.FixActionTarget.OPEN_MODELS -> selectTab(3)
-            com.example.data.engine.FixActionTarget.OPEN_SETUP_OAUTH -> {
+            FixActionTarget.OPEN_MODELS -> selectTab(3)
+            FixActionTarget.OPEN_SETUP_OAUTH -> {
                 selectTab(5)
                 showInfoGuide(InfoGuideTopic.YOUTUBE_OAUTH)
             }
-            com.example.data.engine.FixActionTarget.OPEN_SETUP_BRIDGE -> selectTab(5)
-            com.example.data.engine.FixActionTarget.OPEN_TERMUX_GUIDE -> {
+            FixActionTarget.OPEN_SETUP_BRIDGE -> selectTab(5)
+            FixActionTarget.OPEN_TERMUX_GUIDE -> {
                 selectTab(5)
                 showInfoGuide(InfoGuideTopic.TERMUX_BRIDGE)
             }
-            com.example.data.engine.FixActionTarget.OPEN_HOME_SCHEDULER -> selectTab(0)
-            com.example.data.engine.FixActionTarget.OPEN_PIPELINE -> selectTab(2)
-            com.example.data.engine.FixActionTarget.OPEN_HISTORY -> selectTab(4)
-            com.example.data.engine.FixActionTarget.NONE -> Unit
+            FixActionTarget.OPEN_HOME_SCHEDULER -> selectTab(0)
+            FixActionTarget.OPEN_PIPELINE -> selectTab(2)
+            FixActionTarget.OPEN_HISTORY -> selectTab(4)
+            FixActionTarget.NONE -> Unit
         }
     }
 
@@ -169,9 +252,7 @@ class MainViewModel(
     fun dismissTutorial(markCompleted: Boolean = true) {
         _transient.value = _transient.value.copy(showTutorialOverlay = false)
         if (markCompleted) {
-            viewModelScope.launch {
-                repository.preferences.setTutorialCompleted(true)
-            }
+            viewModelScope.launch { repository.preferences.setTutorialCompleted(true) }
         }
     }
 
@@ -203,16 +284,15 @@ class MainViewModel(
         _transient.value = _transient.value.copy(statusBanner = null)
     }
 
+    fun formatBytes(bytes: Long): String = repository.downloader.formatBytes(bytes)
+
     fun refreshStorageAndBridge() {
-        val ctx = contextRef
-        if (ctx != null) {
-            sampleTelemetryNow(checkBridge = true)
-            return
-        }
+        sampleTelemetryNow(checkBridge = true)
         viewModelScope.launch {
             val free = repository.downloader.availableStorageBytes()
             val total = repository.downloader.totalStorageBytes()
             val health = repository.checkBridgeHealth()
+            if (health.online) repository.syncTermuxModelStatuses()
             _transient.value = _transient.value.copy(
                 freeStorageBytes = free,
                 totalStorageBytes = total,
@@ -221,8 +301,6 @@ class MainViewModel(
         }
     }
 
-    fun formatBytes(bytes: Long): String = repository.downloader.formatBytes(bytes)
-
     fun saveNicheConfig(
         niche: String,
         customPrompt: String,
@@ -230,16 +308,12 @@ class MainViewModel(
         researchQuery: String,
         accentHex: String,
     ) {
-        if (niche.isBlank()) {
-            _transient.value = _transient.value.copy(statusBanner = "Please enter or select a content niche.")
-            return
-        }
         viewModelScope.launch {
             repository.updateNicheConfig(niche, customPrompt, visualStyle, researchQuery, accentHex)
             _transient.value = _transient.value.copy(
                 showNicheDialog = false,
                 previewScript = VideoScriptValidator.sampleSchemaTemplate(niche, visualStyle),
-                statusBanner = "Content niche saved: $niche ($visualStyle)",
+                statusBanner = "Channel blueprint saved: $niche ($visualStyle)",
             )
         }
     }
@@ -277,7 +351,7 @@ class MainViewModel(
         }
     }
 
-    fun runPipelineNow() {
+    fun runPipelineNow(resumeCheckpoint: Boolean = false) {
         if (_transient.value.isPipelineRunning) return
         val currentSettings = settings.value
         if (!currentSettings.nicheConfigured || currentSettings.contentNiche.isBlank()) {
@@ -295,14 +369,15 @@ class MainViewModel(
                 runStartedMillis = System.currentTimeMillis(),
                 runElapsedSec = 0L,
             )
-            val result = repository.runPipelineNow { stage ->
+            val result = repository.runPipelineNow(resumeCheckpoint = resumeCheckpoint) { stage ->
                 _transient.value = _transient.value.copy(activeStage = stage)
             }
             val banner = when (result) {
                 is OrchestratorResult.Success -> "Pipeline completed: ${result.title}"
+                is OrchestratorResult.Cancelled -> result.message
                 is OrchestratorResult.NicheNotConfigured -> result.message
                 is OrchestratorResult.BridgeOffline -> "Termux bridge offline — open Setup tab to start orchestrator.py"
-                is OrchestratorResult.Failure -> "Failed at ${result.stage.label}: ${result.message}"
+                is OrchestratorResult.Failure -> "Failed at ${result.stage.label}: ${result.message} (Checkpoint saved!)"
             }
             _transient.value = _transient.value.copy(
                 isPipelineRunning = false,
@@ -315,16 +390,40 @@ class MainViewModel(
         }
     }
 
+    fun cancelPipeline() {
+        viewModelScope.launch {
+            repository.cancelPipeline()
+            _transient.value = _transient.value.copy(statusBanner = "Cancelling active stage (checkpoint preserved)...")
+        }
+    }
+
+    fun clearCheckpoint() {
+        viewModelScope.launch {
+            repository.clearCheckpoint()
+            _transient.value = _transient.value.copy(statusBanner = "Cleared saved checkpoint")
+        }
+    }
+
     fun downloadModel(model: ModelAssetEntity) {
         viewModelScope.launch {
             val res = repository.downloadModel(model)
             _transient.value = _transient.value.copy(
                 statusBanner = res.fold(
-                    onSuccess = { "Verified ${model.fileName}" },
+                    onSuccess = {
+                        if (_transient.value.bridgeHealth.online) "Started Termux download for ${model.fileName}"
+                        else "Verified ${model.fileName} (app storage)"
+                    },
                     onFailure = { "Download error: ${it.message}" },
                 ),
             )
             refreshStorageAndBridge()
+        }
+    }
+
+    fun cancelModelDownload(model: ModelAssetEntity) {
+        viewModelScope.launch {
+            repository.cancelModelDownload(model)
+            _transient.value = _transient.value.copy(statusBanner = "Cancelled ${model.fileName}")
         }
     }
 
@@ -341,7 +440,7 @@ class MainViewModel(
             val res = repository.importClientSecretFromUri(uri)
             _transient.value = _transient.value.copy(
                 statusBanner = res.fold(
-                    onSuccess = { "OAuth client_secret.json imported! Tap Connect YouTube." },
+                    onSuccess = { "Imported ${it.clientType} OAuth JSON! Tap Connect YouTube." },
                     onFailure = { "Invalid JSON: ${it.message}" },
                 ),
             )
@@ -359,10 +458,13 @@ class MainViewModel(
             )
             return
         }
-        val uri = repository.oAuthManager.buildAuthorizationUri(
-            OAuthClientConfig(s.oauthClientId, s.oauthClientSecret, s.oauthRedirectUri),
+        val req = repository.oAuthManager.buildAuthorizationRequest(
+            OAuthClientConfig(s.oauthClientId, s.oauthClientSecret, s.oauthRedirectUri, s.oauthClientType),
         )
-        _transient.value = _transient.value.copy(pendingOAuthUri = uri)
+        viewModelScope.launch {
+            repository.preferences.savePendingOAuthPkce(req.codeVerifier, req.state)
+            _transient.value = _transient.value.copy(pendingOAuthUri = req.uri)
+        }
     }
 
     fun consumePendingOAuthUri() {
@@ -396,6 +498,15 @@ class MainViewModel(
         }
     }
 
+    fun updateEngineMode(mode: com.example.data.preferences.EngineMode) {
+        viewModelScope.launch {
+            repository.setEngineMode(mode)
+            _transient.value = _transient.value.copy(
+                statusBanner = "Engine Mode: ${mode.shortLabel}",
+            )
+        }
+    }
+
     fun updateLanguageMode(mode: String) {
         viewModelScope.launch { repository.preferences.setLanguageMode(mode) }
     }
@@ -408,11 +519,23 @@ class MainViewModel(
         viewModelScope.launch { repository.preferences.setBgmPath(path) }
     }
 
+    fun setThumbnailBackgroundUri(uri: Uri?) {
+        _transient.value = _transient.value.copy(previewBackgroundUri = uri)
+        if (uri != null) {
+            _transient.value = _transient.value.copy(statusBanner = "Custom background selected! Tap Render Thumbnail.")
+        }
+    }
+
     fun renderPreviewThumbnail(headline: String) {
         _transient.value = _transient.value.copy(previewHeadline = headline)
         val accentHex = settings.value.thumbnailAccentHex
+        val bgUri = _transient.value.previewBackgroundUri
         viewModelScope.launch {
-            val res = repository.thumbnailRenderer.renderThumbnail(headline, accentHex = accentHex)
+            val res = repository.thumbnailRenderer.renderThumbnail(
+                overlayText = headline,
+                sourceImageUri = bgUri,
+                accentHex = accentHex,
+            )
             res.fold(
                 onSuccess = { file ->
                     repository.addLocalPreviewLog("Rendered high-contrast Canvas thumbnail: ${file.name}")
@@ -431,7 +554,6 @@ class MainViewModel(
     fun validateJsonSample(rawJson: String) {
         val result = VideoScriptValidator.parseAndValidate(rawJson)
         _transient.value = _transient.value.copy(
-            previewScript = result.getOrDefault(_transient.value.previewScript),
             jsonValidationMessage = result.fold(
                 onSuccess = { "Valid strict JSON (${it.scenePrompts.size} scenes, ${it.title.length}/70 chars)" },
                 onFailure = { "Invalid JSON: ${it.message}" },
@@ -444,10 +566,30 @@ class MainViewModel(
             val res = repository.refreshUploadedVideoStats()
             _transient.value = _transient.value.copy(
                 statusBanner = res.fold(
-                    onSuccess = { "Synced stats for $it uploaded videos" },
+                    onSuccess = { "Synced stats for $it uploaded video(s)" },
                     onFailure = { it.message ?: "Unable to sync stats" },
                 ),
             )
+        }
+    }
+
+    fun uploadLocalVideo(video: VideoRecordEntity) {
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(statusBanner = "Uploading \"${video.title}\" to YouTube...")
+            val res = repository.uploadLocalVideo(video)
+            _transient.value = _transient.value.copy(
+                statusBanner = res.fold(
+                    onSuccess = { "Uploaded to YouTube: $it" },
+                    onFailure = { "Upload failed: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    fun deleteVideo(video: VideoRecordEntity) {
+        viewModelScope.launch {
+            repository.deleteVideo(video)
+            _transient.value = _transient.value.copy(statusBanner = "Removed \"${video.title}\" from history")
         }
     }
 
@@ -484,6 +626,20 @@ class MainViewModel(
                 ),
             )
         }
+    }
+
+    fun buildCurrentBugReport(): String {
+        val t = _transient.value
+        return com.example.data.engine.TermuxConsoleBus.buildBugReport(
+            settings = settings.value,
+            readiness = t.termuxReadiness,
+            bridgeOnline = t.bridgeHealth.online,
+            bridgeError = t.bridgeHealth.error,
+            freeStorageLabel = formatBytes(t.freeStorageBytes),
+            ramUsedMb = t.telemetry.deviceRamUsedMb,
+            ramTotalMb = t.telemetry.deviceRamTotalMb,
+            recentLogs = logs.value,
+        )
     }
 
     fun closeScriptPreview() {

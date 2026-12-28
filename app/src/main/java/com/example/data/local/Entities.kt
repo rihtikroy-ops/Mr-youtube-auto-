@@ -50,6 +50,7 @@ data class VideoRecordEntity(
     val uploadStatus: String = "SCHEDULED",
     val localVideoPath: String = "",
     val localThumbnailPath: String = "",
+    val engineSource: String = "TERMUX",
 )
 
 @Entity(tableName = "model_assets")
