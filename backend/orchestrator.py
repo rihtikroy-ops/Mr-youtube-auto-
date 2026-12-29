@@ -14,6 +14,7 @@ Features:
 
 from __future__ import annotations
 
+import base64
 import gc
 import hashlib
 import json
@@ -26,6 +27,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -40,7 +42,7 @@ DEFAULT_BGM_PATH = BASE_DIR / "assets" / "bgm" / "ambient_bgm.mp3"
 
 LLAMA_CLI = BIN_DIR / "llama.cpp" / "build" / "bin" / "llama-cli"
 WHISPER_CLI = BIN_DIR / "whisper.cpp" / "build" / "bin" / "whisper-cli"
-SD_CLI = BIN_DIR / "stable-diffusion.cpp" / "build" / "bin" / "sd"
+SD_CLI = BIN_DIR / "stable-diffusion.cpp" / "build" / "bin" / "sd-cli"
 
 QWEN_MODEL = MODELS_DIR / "qwen2.5-3b-instruct-q4_k_m.gguf"
 WHISPER_MODEL = MODELS_DIR / "ggml-tiny.bin"
@@ -49,6 +51,106 @@ PIPER_EN_CONFIG = MODELS_DIR / "en_US-lessac-medium.onnx.json"
 PIPER_HI_MODEL = MODELS_DIR / "hi_IN-rohan-medium.onnx"
 PIPER_HI_CONFIG = MODELS_DIR / "hi_IN-rohan-medium.onnx.json"
 SD_MODEL = MODELS_DIR / "v1-5-pruned-emaonly-q4_0.gguf"
+
+
+def _resolve_binary(*candidates: Path | str) -> Path | None:
+    for item in candidates:
+        if isinstance(item, Path):
+            if item.exists() and os.access(item, os.X_OK):
+                return item
+        else:
+            found = shutil.which(item)
+            if found:
+                return Path(found)
+    return None
+
+
+def _resolve_llama_cli() -> Path | None:
+    return _resolve_binary(
+        LLAMA_CLI,
+        BIN_DIR / "llama.cpp" / "build" / "bin" / "main",
+        "llama-cli",
+    )
+
+
+def _resolve_whisper_cli() -> Path | None:
+    return _resolve_binary(
+        WHISPER_CLI,
+        BIN_DIR / "whisper.cpp" / "build" / "bin" / "main",
+        "whisper-cli",
+    )
+
+
+def _resolve_sd_cli() -> Path | None:
+    return _resolve_binary(
+        BIN_DIR / "stable-diffusion.cpp" / "build" / "bin" / "sd-cli",
+        BIN_DIR / "stable-diffusion.cpp" / "build" / "bin" / "sd",
+        "sd-cli",
+        "sd",
+    )
+
+
+def _resolve_piper_cmd() -> list[str] | None:
+    local_bin = Path.home() / ".local" / "bin" / "piper"
+    bin_path = _resolve_binary("piper", local_bin)
+    if bin_path is not None:
+        return [str(bin_path)]
+    try:
+        chk = subprocess.run(
+            [sys.executable, "-m", "piper", "--help"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if chk.returncode == 0:
+            return [sys.executable, "-m", "piper"]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+_FFMPEG_SUBTITLES_SUPPORTED: bool | None = None
+
+
+def _ffmpeg_has_subtitles_filter() -> bool:
+    global _FFMPEG_SUBTITLES_SUPPORTED
+    if _FFMPEG_SUBTITLES_SUPPORTED is not None:
+        return _FFMPEG_SUBTITLES_SUPPORTED
+    if shutil.which("ffmpeg") is None:
+        _FFMPEG_SUBTITLES_SUPPORTED = False
+        return False
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-filters"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=8,
+        )
+        _FFMPEG_SUBTITLES_SUPPORTED = " subtitles " in (res.stdout or "")
+    except Exception:  # noqa: BLE001
+        _FFMPEG_SUBTITLES_SUPPORTED = False
+    return _FFMPEG_SUBTITLES_SUPPORTED
+
+
+def _wav_duration_sec(wav_path: Path) -> float:
+    try:
+        probe_out = run_cmd([
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(wav_path),
+        ], timeout_sec=15, stage_label="FFPROBE")
+        val = float(probe_out.strip() or "0")
+        if val > 0.5:
+            return val
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate() or 22050
+            return max(1.0, frames / float(rate))
+    except Exception:  # noqa: BLE001
+        return 30.0
 
 ACTIVE_MODEL: str = "NONE"
 ACTIVE_PROC_LOCK = threading.Lock()
@@ -277,14 +379,14 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _LLAMA_FLAGS_CACHE: list[str] | None = None
 
 
-def _detect_llama_non_interactive_flags() -> list[str]:
+def _detect_llama_non_interactive_flags(llama_bin: Path) -> list[str]:
     global _LLAMA_FLAGS_CACHE
     if _LLAMA_FLAGS_CACHE is not None:
         return list(_LLAMA_FLAGS_CACHE)
     flags: list[str] = []
     try:
         res = subprocess.run(
-            [str(LLAMA_CLI), "--help"],
+            [str(llama_bin), "--help"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -390,7 +492,8 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
 
 def handle_script(payload: dict[str, Any]) -> dict[str, Any]:
     global ACTIVE_MODEL
-    if not LLAMA_CLI.exists() or not QWEN_MODEL.exists():
+    llama_bin = _resolve_llama_cli()
+    if llama_bin is None or not QWEN_MODEL.exists():
         raise RuntimeError("llama-cli or Qwen 2.5 3B GGUF missing. Run setup.sh first.")
 
     niche = str(payload.get("content_niche", "General Facts")).strip()
@@ -439,13 +542,13 @@ Return ONE JSON object with these exact keys:
 
     ACTIVE_MODEL = "qwen2.5-3b-q4_k_m"
     threads = _optimal_mobile_threads()
-    extra_flags = _detect_llama_non_interactive_flags()
+    extra_flags = _detect_llama_non_interactive_flags(llama_bin)
     try:
         last_err = ""
         for attempt in range(1, 3):
             set_progress("SCRIPT", f"Generating script JSON with Qwen 2.5 3B (attempt {attempt}/2)...", 30 * attempt)
             stdout = run_cmd([
-                str(LLAMA_CLI),
+                str(llama_bin),
                 "-m", str(QWEN_MODEL),
                 "-c", "1536",
                 "-n", "700",
@@ -489,8 +592,9 @@ def handle_voice(payload: dict[str, Any]) -> dict[str, Any]:
     language = str(payload.get("language", "ENGLISH")).upper()
     if not text:
         raise RuntimeError("narration_script is empty.")
-    if shutil.which("piper") is None:
-        raise RuntimeError("Piper TTS binary missing. Run setup.sh first.")
+    piper_cmd = _resolve_piper_cmd()
+    if piper_cmd is None:
+        raise RuntimeError("Piper TTS binary missing on Termux Bionic. App will use Android Neural TTS.")
 
     model_path = PIPER_EN_MODEL
     used_voice = "en_US-lessac-medium"
@@ -508,7 +612,7 @@ def handle_voice(payload: dict[str, Any]) -> dict[str, Any]:
     set_progress("VOICE", f"Synthesizing voiceover with {used_voice}...", 45)
     try:
         run_cmd([
-            "piper",
+            *piper_cmd,
             "--model", str(model_path),
             "--length_scale", "1.03",
             "--noise_scale", "0.5",
@@ -529,30 +633,105 @@ def handle_voice(payload: dict[str, Any]) -> dict[str, Any]:
         release_memory()
 
 
+def handle_voice_upload_wav(payload: dict[str, Any]) -> dict[str, Any]:
+    run_id = str(payload.get("run_id", int(time.time()))).strip() or str(int(time.time()))
+    wav_b64 = str(payload.get("wav_b64", "")).strip()
+    if not wav_b64:
+        raise RuntimeError("wav_b64 is required.")
+    raw = base64.b64decode(wav_b64)
+    if len(raw) < 64:
+        raise RuntimeError("Uploaded voiceover.wav payload is too small.")
+    run_dir = OUTPUT_DIR / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    wav_path = run_dir / "voiceover.wav"
+    wav_path.write_bytes(raw)
+    set_progress("VOICE", "Synced Android Neural TTS voiceover.wav into Termux", 100)
+    return {
+        "wav_path": str(wav_path),
+        "voice": "android-neural-tts",
+        "size_bytes": len(raw),
+        "ram": get_ram_stats(),
+    }
+
+
+def _format_srt_ts(seconds: float) -> str:
+    ms_total = max(0, int(round(seconds * 1000.0)))
+    hrs = ms_total // 3_600_000
+    mins = (ms_total % 3_600_000) // 60_000
+    secs = (ms_total % 60_000) // 1000
+    ms = ms_total % 1000
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def _write_proportional_srt(srt_path: Path, text: str, duration_sec: float) -> None:
+    words = [w for w in text.split() if w]
+    if not words:
+        return
+    chunk_size = 5
+    chunks = [" ".join(words[i : i + chunk_size]) for i in range(0, len(words), chunk_size)]
+    total_chars = sum(len(c) for c in chunks) or 1
+    cursor = 0.0
+    lines: list[str] = []
+    for idx, chunk in enumerate(chunks, start=1):
+        share = (len(chunk) / total_chars) * max(1.0, duration_sec)
+        end = min(duration_sec, cursor + max(0.7, share))
+        lines.append(f"{idx}\n{_format_srt_ts(cursor)} --> {_format_srt_ts(end)}\n{chunk}\n")
+        cursor = end
+    srt_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def handle_captions(payload: dict[str, Any]) -> dict[str, Any]:
     global ACTIVE_MODEL
     wav_path = Path(str(payload.get("wav_path", "")))
+    narration = str(payload.get("narration_script", "")).strip()
     if not wav_path.exists():
         raise RuntimeError(f"WAV file not found: {wav_path}")
-    if not WHISPER_CLI.exists() or not WHISPER_MODEL.exists():
+    whisper_bin = _resolve_whisper_cli()
+    if whisper_bin is None or not WHISPER_MODEL.exists():
         raise RuntimeError("whisper-cli or ggml-tiny.bin missing. Run setup.sh first.")
 
     out_prefix = wav_path.parent / "captions"
+    srt_path = Path(f"{out_prefix}.srt")
+    wav_16k = wav_path.parent / "voiceover_16k.wav"
     ACTIVE_MODEL = "whisper-tiny"
-    set_progress("CAPTIONS", "Transcribing voiceover into SRT timestamps...", 45)
+    set_progress("CAPTIONS", "Converting audio to 16kHz & running whisper.cpp...", 35)
     try:
-        run_cmd([
-            str(WHISPER_CLI),
-            "-m", str(WHISPER_MODEL),
-            "-f", str(wav_path),
-            "-osrt",
-            "-of", str(out_prefix),
-            "-ml", "28",
-        ], timeout_sec=300, stage_label="CAPTIONS")
-        srt_path = Path(f"{out_prefix}.srt")
+        whisper_input = wav_path
+        if shutil.which("ffmpeg") is not None:
+            try:
+                run_cmd([
+                    "ffmpeg", "-y", "-i", str(wav_path),
+                    "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+                    str(wav_16k),
+                ], timeout_sec=60, stage_label="RESAMPLE_16K")
+                if wav_16k.exists() and wav_16k.stat().st_size > 64:
+                    whisper_input = wav_16k
+            except Exception:  # noqa: BLE001
+                whisper_input = wav_path
+
+        try:
+            run_cmd([
+                str(whisper_bin),
+                "-m", str(WHISPER_MODEL),
+                "-f", str(whisper_input),
+                "-osrt",
+                "-of", str(out_prefix),
+                "-ml", "28",
+            ], timeout_sec=300, stage_label="CAPTIONS")
+        except Exception as err:  # noqa: BLE001
+            if narration:
+                dur = _wav_duration_sec(wav_path)
+                _write_proportional_srt(srt_path, narration, dur)
+            else:
+                raise err
+
+        if (not srt_path.exists() or srt_path.stat().st_size < 10) and narration:
+            _write_proportional_srt(srt_path, narration, _wav_duration_sec(wav_path))
+
         set_progress("CAPTIONS", "Generated captions.srt", 100)
         return {"srt_path": str(srt_path), "exists": srt_path.exists(), "ram": get_ram_stats()}
     finally:
+        wav_16k.unlink(missing_ok=True)
         release_memory()
 
 
@@ -566,8 +745,9 @@ def handle_images(payload: dict[str, Any]) -> dict[str, Any]:
     accent_hex = str(payload.get("accent_hex", "#00F5FF"))
     if not prompts:
         raise RuntimeError("scene_prompts array is empty.")
-    if not SD_CLI.exists() or not SD_MODEL.exists():
-        raise RuntimeError("stable-diffusion.cpp binary or SD 1.5 GGUF missing.")
+    sd_bin = _resolve_sd_cli()
+    if sd_bin is None or not SD_MODEL.exists():
+        raise RuntimeError("stable-diffusion.cpp binary (sd-cli/sd) or SD 1.5 GGUF missing. Run Setup first.")
 
     run_dir = OUTPUT_DIR / str(payload.get("run_id", int(time.time())))
     scenes_dir = run_dir / "scenes"
@@ -575,16 +755,17 @@ def handle_images(payload: dict[str, Any]) -> dict[str, Any]:
     generated = []
     capped = prompts[:8]
     total_jobs = len(capped) + 1
-    threads = max(2, os.cpu_count() or 4)
+    threads = _optimal_mobile_threads()
 
     ACTIVE_MODEL = "sd-1.5-quantized"
+    gc.collect()
     try:
         for idx, scene_prompt in enumerate(capped):
             pct = int(((idx) / total_jobs) * 100)
             set_progress("IMAGES", f"Rendering scene {idx + 1}/{len(capped)} (SD 1.5)...", pct)
             out_img = scenes_dir / f"scene_{idx:02d}.png"
             run_cmd([
-                str(SD_CLI),
+                str(sd_bin),
                 "-m", str(SD_MODEL),
                 "-t", str(threads),
                 "-p", f"{scene_prompt}, {visual_style}, {niche}, ultra sharp, vertical 9:16 framing",
@@ -593,12 +774,14 @@ def handle_images(payload: dict[str, Any]) -> dict[str, Any]:
                 "--steps", "18",
                 "-o", str(out_img),
             ], timeout_sec=480, stage_label=f"IMAGE {idx + 1}/{len(capped)}")
+            if not out_img.exists() or out_img.stat().st_size < 1024:
+                raise RuntimeError(f"SD 1.5 did not write scene image {out_img.name}.")
             generated.append(str(out_img))
 
         set_progress("IMAGES", "Rendering high-contrast thumbnail background...", int((len(capped) / total_jobs) * 100))
         thumb_raw = run_dir / "thumb_raw.png"
         run_cmd([
-            str(SD_CLI),
+            str(sd_bin),
             "-m", str(SD_MODEL),
             "-t", str(threads),
             "-p", f"{thumb_prompt or capped[0]}, {visual_style}, high contrast YouTube thumbnail",
@@ -607,6 +790,8 @@ def handle_images(payload: dict[str, Any]) -> dict[str, Any]:
             "--steps", "18",
             "-o", str(thumb_raw),
         ], timeout_sec=480, stage_label="THUMBNAIL")
+        if not thumb_raw.exists() or thumb_raw.stat().st_size < 1024:
+            shutil.copy2(generated[0], thumb_raw)
 
         thumb_final = run_dir / "thumbnail_final.jpg"
         apply_thumbnail_overlay(thumb_raw, thumb_final, overlay_text, accent_hex)
@@ -635,10 +820,23 @@ def apply_thumbnail_overlay(src: Path, dst: Path, text: str, accent_hex: str) ->
     img = Image.alpha_composite(img, vig)
 
     draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype("/system/fonts/Roboto-Bold.ttf", 92)
-    except OSError:
-        font = ImageFont.load_default()
+    font = None
+    for font_candidate in (
+        "/system/fonts/Roboto-Bold.ttf",
+        "/system/fonts/NotoSans-Bold.ttf",
+        "/system/fonts/DroidSans-Bold.ttf",
+        "/system/fonts/Roboto-Regular.ttf",
+    ):
+        try:
+            font = ImageFont.truetype(font_candidate, 92)
+            break
+        except OSError:
+            continue
+    if font is None:
+        try:
+            font = ImageFont.load_default(size=92)
+        except TypeError:
+            font = ImageFont.load_default()
     headline = text.upper().strip()[:26] or "WATCH TILL END"
     bbox = draw.textbbox((0, 0), headline, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
@@ -660,11 +858,7 @@ def handle_render(payload: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("Missing scene images or voiceover.wav for FFmpeg render.")
 
     out_mp4 = wav_path.parent / "short_final.mp4"
-    probe_out = run_cmd([
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", str(wav_path),
-    ], stage_label="FFPROBE")
-    total_dur = max(12.0, float(probe_out.strip() or "45.0"))
+    total_dur = max(12.0, _wav_duration_sec(wav_path))
     fade_dur = 0.45
     fps = 30
     n = len(scenes)
@@ -676,15 +870,15 @@ def handle_render(payload: dict[str, Any]) -> dict[str, Any]:
     inputs: list[str] = []
     filters: list[str] = []
     for idx, img in enumerate(scenes):
-        # Single-frame input fed directly into zoompan d=frames_per_scene prevents duration multiplication
+        # setsar=1 guarantees identical SAR across all inputs before xfade crossfading
         inputs.extend(["-i", str(img)])
         zoom_dir = "min(zoom+0.0010,1.16)" if idx % 2 == 0 else "if(eq(on,1),1.15,max(zoom-0.0009,1.0))"
         filters.append(
             f"[{idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920,"
+            f"crop=1080:1920,setsar=1,"
             f"zoompan=z='{zoom_dir}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames_per_scene}:s=1080x1920:fps={fps},"
-            f"vignette=PI/4,noise=alls=4:allf=t+u,format=yuv420p[v{idx}]"
+            f"setsar=1,vignette=PI/4,noise=alls=4:allf=t+u,format=yuv420p[v{idx}]"
         )
 
     # Smooth xfade crossfade chain across all scene clips
@@ -700,7 +894,7 @@ def handle_render(payload: dict[str, Any]) -> dict[str, Any]:
         last_label = next_label
 
     v_final = f"[{last_label}]"
-    if srt_path.exists():
+    if srt_path.exists() and srt_path.stat().st_size > 10 and _ffmpeg_has_subtitles_filter():
         safe_srt = escape_ffmpeg_filter_path(srt_path)
         filters.append(
             f"[{last_label}]subtitles='{safe_srt}':force_style='Fontsize=20,Bold=1,"
@@ -727,7 +921,7 @@ def handle_render(payload: dict[str, Any]) -> dict[str, Any]:
         "-filter_complex", ";".join(filters),
         "-map", v_final, "-map", a_final,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-c:a", "aac", "-b:a", "128k",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
         "-t", f"{total_dur:.2f}",
         "-movflags", "+faststart",
         str(out_mp4),
@@ -738,6 +932,309 @@ def handle_render(payload: dict[str, Any]) -> dict[str, Any]:
         "video_path": str(out_mp4),
         "duration_sec": round(total_dur, 2),
         "size_bytes": out_mp4.stat().st_size,
+        "ram": get_ram_stats(),
+    }
+
+
+def _clip_dimensions(ratio: str, quality: str) -> tuple[int, int, str]:
+    q = quality.strip().upper()
+    short_side = 1440 if q == "4K" else (1080 if q == "1080P" else 720)
+    r = ratio.strip()
+    if r == "1:1":
+        return (short_side, short_side, "22" if q == "4K" else "23")
+    if r == "16:9":
+        h = short_side
+        w = int(round(h * 16 / 9 / 2) * 2)
+        return (w, h, "21" if q == "4K" else "23")
+    if r == "4:5":
+        w = short_side
+        h = int(round(w * 5 / 4 / 2) * 2)
+        return (w, h, "22" if q == "4K" else "23")
+    w = short_side
+    h = int(round(w * 16 / 9 / 2) * 2)
+    return (w, h, "22" if q == "4K" else "23")
+
+
+def _clip_color_filter(filter_name: str) -> str:
+    f = filter_name.strip().lower()
+    if "cinematic" in f:
+        return "eq=contrast=1.08:saturation=1.12:brightness=0.02,unsharp=5:5:0.6:5:5:0.0"
+    if "neon" in f:
+        return "eq=saturation=1.42:contrast=1.15:brightness=0.03"
+    if "dark" in f or "moody" in f:
+        return "eq=contrast=1.18:brightness=-0.04:saturation=0.88,vignette=PI/3.8"
+    if "vintage" in f:
+        return "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,vignette=PI/4.2"
+    if "b&w" in f or "bw" in f or "mono" in f:
+        return "hue=s=0,eq=contrast=1.24"
+    return "eq=contrast=1.04:saturation=1.06"
+
+
+def handle_chat(payload: dict[str, Any]) -> dict[str, Any]:
+    global ACTIVE_MODEL
+    user_msg = str(payload.get("prompt", "")).strip()
+    diagnostics_ctx = str(payload.get("diagnostics_context", "")).strip()
+    if not user_msg:
+        raise RuntimeError("prompt is required.")
+    llama_bin = _resolve_llama_cli()
+    if llama_bin is None or not QWEN_MODEL.exists():
+        raise RuntimeError("Qwen 2.5 3B GGUF or llama-cli missing in Termux. Using app inbuilt copilot instead.")
+
+    system_prompt = (
+        "You are Qwen AI inside Mr YouTube Auto Studio. Help with scripts, SEO, photo edit ideas, PDF writing, "
+        "or app troubleshooting cleanly and concisely."
+    )
+    ctx_block = f"\nApp Context:\n{diagnostics_ctx[:900]}\n" if diagnostics_ctx else ""
+    full_prompt = (
+        f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+        f"<|im_start|>user\n{ctx_block}\nUser request: {user_msg}<|im_end|>\n"
+        "<|im_start|>assistant\n"
+    )
+    ACTIVE_MODEL = "qwen2.5-3b-q4_k_m"
+    set_progress("CHAT", "Thinking with Qwen 2.5 3B...", 40)
+    threads = _optimal_mobile_threads()
+    extra_flags = _detect_llama_non_interactive_flags(llama_bin)
+    try:
+        raw = run_cmd([
+            str(llama_bin),
+            "-m", str(QWEN_MODEL),
+            "-c", "2048",
+            "-n", "480",
+            "-t", str(threads),
+            *extra_flags,
+            "--temp", "0.65",
+            "-p", full_prompt,
+        ], timeout_sec=360, stage_label="CHAT")
+        clean = _ANSI_RE.sub("", raw or "")
+        if "<|im_start|>assistant" in clean:
+            clean = clean.split("<|im_start|>assistant")[-1]
+        clean = clean.replace("<|im_end|>", "")
+        clean = re.sub(r"\n?>\s*EOF by user.*$", "", clean, flags=re.DOTALL).strip()
+        set_progress("CHAT", "Reply ready", 100)
+        return {"reply": clean or "Ready to help!", "model": "qwen2.5-3b-instruct", "ram": get_ram_stats()}
+    finally:
+        release_memory()
+
+
+def handle_clips_channel(payload: dict[str, Any]) -> dict[str, Any]:
+    raw_url = str(payload.get("channel_url", "")).strip()
+    max_results = min(20, max(3, int(payload.get("max_results", 10))))
+    if not raw_url:
+        raise RuntimeError("channel_url is required.")
+    if shutil.which("yt-dlp") is None:
+        raise RuntimeError("yt-dlp is not installed in Termux.")
+
+    target = raw_url
+    if target.startswith("@"):
+        target = f"https://www.youtube.com/{target}/videos"
+    elif "youtube.com/" in target and not any(seg in target for seg in ("/videos", "/shorts", "/streams", "playlist", "watch?v=")):
+        target = target.rstrip("/") + "/videos"
+
+    set_progress("RESEARCH", f"Scanning viral uploads from {target[:48]}...", 25)
+    stdout = run_cmd([
+        "yt-dlp",
+        "--flat-playlist",
+        "--playlist-end", str(max_results),
+        "--dump-json",
+        target,
+    ], timeout_sec=120, stage_label="CHANNEL_SCAN")
+
+    videos: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        data = json.loads(line)
+        vid = data.get("id", "")
+        if not vid:
+            continue
+        videos.append({
+            "id": vid,
+            "title": data.get("title") or f"Video {vid}",
+            "view_count": int(data.get("view_count") or 0),
+            "duration": int(data.get("duration") or 0),
+            "uploader": data.get("uploader") or data.get("channel") or "",
+            "url": data.get("url") or f"https://www.youtube.com/watch?v={vid}",
+        })
+    videos.sort(key=lambda item: item["view_count"], reverse=True)
+    set_progress("RESEARCH", f"Ranked {len(videos)} viral candidates", 100)
+    return {"videos": videos, "count": len(videos), "channel_url": target, "ram": get_ram_stats()}
+
+
+def handle_clips_process(payload: dict[str, Any]) -> dict[str, Any]:
+    global ACTIVE_MODEL
+    if shutil.which("yt-dlp") is None or shutil.which("ffmpeg") is None:
+        raise RuntimeError("yt-dlp and ffmpeg are required in Termux for /clips/process.")
+    video_url = str(payload.get("video_url", "")).strip()
+    if not video_url:
+        raise RuntimeError("video_url is required.")
+
+    req_duration = min(60, max(10, int(payload.get("duration_sec", 60))))
+    ratio = str(payload.get("ratio", "9:16")).strip()
+    quality = str(payload.get("quality", "1080p")).strip()
+    filter_name = str(payload.get("filter_name", "Cinematic")).strip()
+    transition_name = str(payload.get("transition_name", "Fade")).strip()
+    burn_captions = bool(payload.get("burn_captions", True))
+    niche_hint = str(payload.get("niche", "Viral Moments")).strip()
+
+    clip_id = f"clip_{int(time.time())}"
+    clip_dir = OUTPUT_DIR / "clips" / clip_id
+    clip_dir.mkdir(parents=True, exist_ok=True)
+    src_mp4 = clip_dir / "source.mp4"
+    out_mp4 = clip_dir / "viral_clip.mp4"
+    thumb_jpg = clip_dir / "thumbnail_final.jpg"
+
+    set_progress("RESEARCH", "Fetching video metadata & best stream via yt-dlp...", 15)
+    meta_out = run_cmd([
+        "yt-dlp", "--dump-single-json", "--no-playlist", video_url,
+    ], timeout_sec=120, stage_label="CLIP_META")
+    meta = json.loads(meta_out)
+    src_title = str(meta.get("title", "Viral Highlight")).strip()
+    src_uploader = str(meta.get("uploader", "")).strip()
+    src_duration = float(meta.get("duration") or 60.0)
+
+    # Pick highest engagement hook window (avoid boring 0s intro if long video)
+    start_sec = 0.0
+    if src_duration > req_duration + 18.0:
+        heatmap = meta.get("heatmap") or []
+        if isinstance(heatmap, list) and heatmap:
+            peak = max(heatmap, key=lambda h: float(h.get("value", 0.0)))
+            start_sec = max(0.0, min(float(peak.get("start_time", 0.0)), src_duration - req_duration))
+        else:
+            start_sec = min(src_duration * 0.18, max(0.0, src_duration - req_duration))
+    clip_len = min(float(req_duration), max(5.0, src_duration - start_sec))
+
+    set_progress("RENDER", f"Downloading & trimming {int(clip_len)}s highlight...", 35)
+    run_cmd([
+        "yt-dlp",
+        "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        "--merge-output-format", "mp4",
+        "--no-playlist",
+        "-o", str(src_mp4),
+        video_url,
+    ], timeout_sec=360, stage_label="CLIP_DOWNLOAD")
+
+    srt_path = clip_dir / "captions.srt"
+    transcript_text = src_title
+    if burn_captions:
+        whisper_bin = _resolve_whisper_cli()
+        if whisper_bin is not None and WHISPER_MODEL.exists():
+            set_progress("CAPTIONS", "Extracting 16kHz audio for Whisper scene captions...", 55)
+            wav_16k = clip_dir / "clip_16k.wav"
+            try:
+                run_cmd([
+                    "ffmpeg", "-y", "-ss", f"{start_sec:.2f}", "-t", f"{clip_len:.2f}",
+                    "-i", str(src_mp4), "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+                    str(wav_16k),
+                ], timeout_sec=120, stage_label="CLIP_WAV")
+                ACTIVE_MODEL = "whisper-tiny"
+                run_cmd([
+                    str(whisper_bin), "-m", str(WHISPER_MODEL),
+                    "-f", str(wav_16k), "-osrt", "-of", str(clip_dir / "captions"), "-ml", "26",
+                ], timeout_sec=240, stage_label="CLIP_SRT")
+                if srt_path.exists():
+                    transcript_text = srt_path.read_text(encoding="utf-8", errors="ignore")[:800] or src_title
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                wav_16k.unlink(missing_ok=True)
+                release_memory()
+
+    w, h, crf = _clip_dimensions(ratio, quality)
+    vf_parts = [
+        f"scale={w}:{h}:force_original_aspect_ratio=increase",
+        f"crop={w}:{h}",
+        "setsar=1",
+        _clip_color_filter(filter_name),
+    ]
+    trans_l = transition_name.strip().lower()
+    if "fade" in trans_l:
+        fade_out_at = max(1.0, clip_len - 0.5)
+        vf_parts.append(f"fade=t=in:st=0:d=0.45,fade=t=out:st={fade_out_at:.2f}:d=0.45")
+    elif "zoom" in trans_l:
+        vf_parts.append("crop=iw*0.92:ih*0.92:(iw-ow)/2+12*sin(t*2):(ih-oh)/2+12*cos(t*2),scale={}x{}".format(w, h))
+    elif "glitch" in trans_l:
+        vf_parts.append("rgbashift=rh=3:bv=-3")
+
+    if burn_captions and srt_path.exists() and srt_path.stat().st_size > 10 and _ffmpeg_has_subtitles_filter():
+        safe_srt = escape_ffmpeg_filter_path(srt_path)
+        vf_parts.append(
+            f"subtitles='{safe_srt}':force_style='Fontsize=20,Bold=1,PrimaryColour=&H00FFFFFF,"
+            "OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=96'"
+        )
+    vf_parts.append("format=yuv420p")
+
+    set_progress("RENDER", f"Encoding {ratio} {quality} ({filter_name} + {transition_name})...", 75)
+    run_cmd([
+        "ffmpeg", "-y",
+        "-ss", f"{start_sec:.2f}",
+        "-t", f"{clip_len:.2f}",
+        "-i", str(src_mp4),
+        "-vf", ",".join(vf_parts),
+        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
+        "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        "-movflags", "+faststart",
+        str(out_mp4),
+    ], timeout_sec=600, stage_label="CLIP_ENCODE")
+
+    # Frame capture + viral thumbnail generation
+    raw_thumb = clip_dir / "frame.jpg"
+    try:
+        run_cmd([
+            "ffmpeg", "-y", "-ss", f"{min(2.0, clip_len * 0.2):.2f}",
+            "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_thumb),
+        ], timeout_sec=30, stage_label="CLIP_FRAME")
+    except Exception:  # noqa: BLE001
+        pass
+
+    seo = {
+        "title": f"{src_title[:58]} #Shorts",
+        "description": f"Viral highlight from {src_uploader or niche_hint}: {src_title}\n\n#Shorts #{re.sub(r'[^A-Za-z0-9]', '', niche_hint) or 'Viral'}",
+        "tags": f"shorts,viral,clip,{re.sub(r'[^A-Za-z0-9,]', '', niche_hint.lower())},trending",
+        "hashtags": "#Shorts #ViralClip #Trending",
+        "thumbnail_overlay_text": "VIRAL MOMENT",
+    }
+    llama_bin = _resolve_llama_cli()
+    if llama_bin is not None and QWEN_MODEL.exists():
+        set_progress("SCRIPT", "Generating viral SEO metadata via Qwen 2.5 3B...", 90)
+        ACTIVE_MODEL = "qwen2.5-3b-q4_k_m"
+        try:
+            seo_prompt = (
+                "<|im_start|>system\nOutput one valid JSON object only.<|im_end|>\n"
+                "<|im_start|>user\nResearch high-CTR YouTube SEO for this 60s viral clip.\n"
+                f"Original Title: {src_title}\nCreator: {src_uploader}\nNiche: {niche_hint}\n"
+                f"Transcript snippet: {transcript_text[:350]}\n"
+                'Return JSON keys: {"title":"<=68 chars","description":"SEO description","tags":"comma,separated,keywords,no,hash",'
+                '"hashtags":"#Shorts #Tag1 #Tag2","thumbnail_overlay_text":"2-4 WORD HOOK"}<|im_end|>\n<|im_start|>assistant\n'
+            )
+            raw_seo = run_cmd([
+                str(llama_bin), "-m", str(QWEN_MODEL), "-c", "1536", "-n", "320",
+                "-t", str(_optimal_mobile_threads()), *_detect_llama_non_interactive_flags(llama_bin),
+                "--temp", "0.6", "-p", seo_prompt,
+            ], timeout_sec=240, stage_label="CLIP_SEO")
+            parsed_seo = _extract_json_object(raw_seo)
+            seo["title"] = str(parsed_seo.get("title") or seo["title"]).strip()[:70]
+            seo["description"] = str(parsed_seo.get("description") or seo["description"]).strip()
+            seo["tags"] = str(parsed_seo.get("tags") or seo["tags"]).replace("#", "").strip()
+            seo["hashtags"] = str(parsed_seo.get("hashtags") or seo["hashtags"]).strip()
+            seo["thumbnail_overlay_text"] = str(parsed_seo.get("thumbnail_overlay_text") or "VIRAL CLIP").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            release_memory()
+
+    if raw_thumb.exists():
+        apply_thumbnail_overlay(raw_thumb, thumb_jpg, seo["thumbnail_overlay_text"], "#00F5FF")
+
+    src_mp4.unlink(missing_ok=True)
+    set_progress("RENDER", f"Viral clip ready ({ratio} {quality})", 100)
+    return {
+        "video_path": str(out_mp4),
+        "thumbnail_path": str(thumb_jpg if thumb_jpg.exists() else ""),
+        "duration_sec": int(round(clip_len)),
+        "source_title": src_title,
+        "source_channel": src_uploader,
+        "seo": seo,
         "ram": get_ram_stats(),
     }
 
@@ -753,6 +1250,8 @@ def model_inventory() -> dict[str, Any]:
             "piper_ready": PIPER_EN_MODEL.exists() and PIPER_EN_CONFIG.exists(),
             "piper_hi_ready": PIPER_HI_MODEL.exists() and PIPER_HI_CONFIG.exists(),
             "sd_ready": SD_MODEL.exists(),
+            "sd_cli_ready": _resolve_sd_cli() is not None,
+            "piper_cli_ready": _resolve_piper_cmd() is not None,
             "ffmpeg_ready": shutil.which("ffmpeg") is not None,
             "ytdlp_ready": shutil.which("yt-dlp") is not None,
             "bgm_ready": DEFAULT_BGM_PATH.exists(),
@@ -793,6 +1292,32 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send(200, {"active_model": ACTIVE_MODEL, "progress": dict(LIVE_PROGRESS), "ram": get_ram_stats()})
         elif route == "/models/status":
             self._send(200, model_inventory())
+        elif route == "/files/download":
+            params = urllib.parse.parse_qs(parsed.query)
+            raw_path = (params.get("path") or [""])[0].strip()
+            if not raw_path:
+                self._send(400, {"error": "Missing path query parameter"})
+                return
+            try:
+                target = Path(raw_path).resolve()
+                out_root = OUTPUT_DIR.resolve()
+                target.relative_to(out_root)
+            except Exception:  # noqa: BLE001
+                self._send(403, {"error": "Access denied outside OUTPUT_DIR"})
+                return
+            if not target.is_file():
+                self._send(404, {"error": "File not found"})
+                return
+            size = target.stat().st_size
+            ctype = "video/mp4" if target.suffix.lower() == ".mp4" else (
+                "image/jpeg" if target.suffix.lower() in (".jpg", ".jpeg") else "application/octet-stream"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            with open(target, "rb") as fh:
+                shutil.copyfileobj(fh, self.wfile, length=256 * 1024)
         elif route == "/oauth2callback":
             import html as _html
             params = urllib.parse.parse_qs(parsed.query)
@@ -881,12 +1406,20 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send(200, handle_script(payload))
             elif self.path == "/voice":
                 self._send(200, handle_voice(payload))
+            elif self.path == "/voice/upload_wav":
+                self._send(200, handle_voice_upload_wav(payload))
             elif self.path == "/captions":
                 self._send(200, handle_captions(payload))
             elif self.path == "/images":
                 self._send(200, handle_images(payload))
             elif self.path == "/render":
                 self._send(200, handle_render(payload))
+            elif self.path == "/chat":
+                self._send(200, handle_chat(payload))
+            elif self.path == "/clips/channel":
+                self._send(200, handle_clips_channel(payload))
+            elif self.path == "/clips/process":
+                self._send(200, handle_clips_process(payload))
             else:
                 self._send(404, {"error": "Unknown endpoint"})
         except Exception as exc:  # noqa: BLE001

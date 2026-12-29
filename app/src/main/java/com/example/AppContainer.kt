@@ -1,11 +1,14 @@
 package com.example
 
 import android.content.Context
+import com.example.data.engine.AiStudioCopilot
+import com.example.data.engine.AutoClipsEngine
 import com.example.data.engine.SequentialPipelineOrchestrator
 import com.example.data.engine.ThumbnailRenderer
 import com.example.data.local.MrYouTubeDatabase
 import com.example.data.network.LocalAiBridgeClient
 import com.example.data.network.ModelDownloader
+import com.example.data.network.StudioCloudMediaClient
 import com.example.data.network.YouTubeDataApi
 import com.example.data.network.YouTubeOAuthManager
 import com.example.data.preferences.AppPreferences
@@ -45,6 +48,7 @@ class AppContainer(context: Context) {
     val preferences: AppPreferences = AppPreferences(appContext)
     private val downloader: ModelDownloader = ModelDownloader(appContext, okHttpClient)
     private val bridgeClient: LocalAiBridgeClient = LocalAiBridgeClient(okHttpClient)
+    private val studioClient: StudioCloudMediaClient = StudioCloudMediaClient(okHttpClient)
     private val oAuthManager: YouTubeOAuthManager = YouTubeOAuthManager(okHttpClient)
     private val thumbnailRenderer: ThumbnailRenderer = ThumbnailRenderer(appContext)
 
@@ -57,6 +61,22 @@ class AppContainer(context: Context) {
         videoDao = database.videoDao(),
         logDao = database.pipelineLogDao(),
         runDao = database.pipelineRunDao(),
+        studioClient = studioClient,
+    )
+
+    val copilot: AiStudioCopilot = AiStudioCopilot(
+        context = appContext,
+        bridgeClient = bridgeClient,
+    )
+
+    val autoClipsEngine: AutoClipsEngine = AutoClipsEngine(
+        context = appContext,
+        bridgeClient = bridgeClient,
+        youTubeApi = youTubeApi,
+        preferences = preferences,
+        clipQueueDao = database.clipQueueDao(),
+        logDao = database.pipelineLogDao(),
+        orchestrator = orchestrator,
     )
 
     val repository: AutomationRepository = AutomationRepository(
@@ -65,6 +85,8 @@ class AppContainer(context: Context) {
         modelDao = database.modelAssetDao(),
         logDao = database.pipelineLogDao(),
         runDao = database.pipelineRunDao(),
+        clipQueueDao = database.clipQueueDao(),
+        chatMessageDao = database.chatMessageDao(),
         preferences = preferences,
         downloader = downloader,
         bridgeClient = bridgeClient,
@@ -72,5 +94,7 @@ class AppContainer(context: Context) {
         oAuthManager = oAuthManager,
         thumbnailRenderer = thumbnailRenderer,
         orchestrator = orchestrator,
+        copilot = copilot,
+        autoClips = autoClipsEngine,
     )
 }

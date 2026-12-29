@@ -15,6 +15,7 @@ import com.example.data.model.VideoScriptValidator
 import com.example.data.network.BridgeHealthStatus
 import com.example.data.network.YouTubeOAuthManager
 import com.example.data.preferences.AutomationSettings
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -360,6 +361,15 @@ class AppLogicTest {
         )
         assertTrue(webp.title.contains("libwebp", ignoreCase = true))
         assertTrue(webp.fix.contains("SD_USE_SYSTEM_WEBP=ON"))
+
+        val sdTarget = com.example.data.engine.TermuxConsoleBus.diagnoseFailure(
+            exitCode = 2,
+            stdout = "make: *** No rule to make target 'sd'. Stop.",
+            stderr = "",
+            errCode = 0,
+            errMsg = "",
+        )
+        assertTrue(sdTarget.title.contains("sd-cli", ignoreCase = true))
     }
 
     @Test
@@ -395,5 +405,302 @@ class AppLogicTest {
         assertTrue(report.contains("Detected Root Cause: Shell command syntax error (EXIT 2)"))
         assertTrue(report.contains("syntax error near unexpected token"))
         assertTrue(report.contains("Bridge offline"))
+    }
+
+    @Test
+    fun termuxConsoleBus_prioritizesMissingAptPackageOverBannerKeywords() {
+        val espeakErr = com.example.data.engine.TermuxConsoleBus.diagnoseFailure(
+            exitCode = 100,
+            stdout = "[2/7] Installing Termux dependencies (python, ffmpeg, git, cmake, clang)...\nE: Unable to locate package espeak-ng",
+            stderr = "",
+            errCode = -1,
+            errMsg = "",
+        )
+        assertTrue(espeakErr.title.contains("espeak-ng", ignoreCase = true))
+        assertTrue(espeakErr.title.contains("EXIT 100"))
+        assertFalse(espeakErr.title.contains("cmake/clang", ignoreCase = true))
+    }
+
+    @Test
+    fun automationPromptAgent_parsesHinglishAndEnglishCampaignsAccurately() {
+        val hindiPlan = com.example.data.engine.AutomationPromptAgent.parseCampaignPrompt(
+            "30 din roz raat 9 baje Dark Horror Mysteries Hindi shorts viral neon thumbnail ke saath",
+        )
+        assertEquals("Horror & Scary Mysteries", hindiPlan.niche)
+        assertEquals("Dark Moody", hindiPlan.visualStyle)
+        assertEquals("HINDI", hindiPlan.languageMode)
+        assertEquals(21, hindiPlan.uploadHour)
+        assertEquals(0, hindiPlan.uploadMinute)
+        assertEquals(30, hindiPlan.campaignDays)
+
+        val techPlan = com.example.data.engine.AutomationPromptAgent.parseCampaignPrompt(
+            "AI & Future Tech Shorts daily at 8:30 am for 15 days Cyberpunk style English",
+        )
+        assertEquals("AI & Future Tech", techPlan.niche)
+        assertEquals("Cyberpunk Neon", techPlan.visualStyle)
+        assertEquals("ENGLISH", techPlan.languageMode)
+        assertEquals(8, techPlan.uploadHour)
+        assertEquals(30, techPlan.uploadMinute)
+        assertEquals(15, techPlan.campaignDays)
+
+        val unlimitedPlan = com.example.data.engine.AutomationPromptAgent.parseCampaignPrompt(
+            "Space & Science daily 20:15 unlimited",
+        )
+        assertEquals("Space & Science", unlimitedPlan.niche)
+        assertEquals(0, unlimitedPlan.campaignDays)
+        assertEquals(20, unlimitedPlan.uploadHour)
+        assertEquals(15, unlimitedPlan.uploadMinute)
+    }
+
+    @Test
+    fun campaignSchedule_respectsFutureStartDateAndCompletionLimit() {
+        val now = 1_700_000_000_000L
+        val threeDaysLater = now + 3L * 24L * 60L * 60L * 1000L
+        val scheduled = DailyAutomationWorker.computeNextRunMillis(
+            hour = 19,
+            minute = 45,
+            startDateMillis = threeDaysLater,
+            nowMillis = now,
+        )
+        assertTrue("Scheduled run must stay at or after 3 days ahead", scheduled >= threeDaysLater - 24L * 60L * 60L * 1000L)
+
+        val ongoing = AutomationSettings(campaignDays = 30, campaignRunsCompleted = 29)
+        assertFalse(ongoing.isCampaignComplete())
+
+        val done = AutomationSettings(campaignDays = 30, campaignRunsCompleted = 30)
+        assertTrue(done.isCampaignComplete())
+
+        val unlimited = AutomationSettings(campaignDays = 0, campaignRunsCompleted = 999)
+        assertFalse(unlimited.isCampaignComplete())
+    }
+
+    @Test
+    fun adminAuthManager_verifiesCaseInsensitiveEmailAndHashedPasswordOnly() {
+        assertTrue(com.example.data.security.AdminAuthManager.verifyCredentials("sajanrana602@gmail.com", "sajan12rana"))
+        assertTrue(com.example.data.security.AdminAuthManager.verifyCredentials("  SAJANRANA602@GMAIL.COM ", "sajan12rana"))
+        assertFalse(com.example.data.security.AdminAuthManager.verifyCredentials("other@gmail.com", "sajan12rana"))
+        assertFalse(com.example.data.security.AdminAuthManager.verifyCredentials("sajanrana602@gmail.com", "wrongpass"))
+        assertFalse(com.example.data.security.AdminAuthManager.verifyCredentials("sajanrana602@gmail.com", "Sajan12rana"))
+        assertFalse(com.example.data.security.AdminAuthManager.verifyCredentials("sajanrana602@gmail.com", ""))
+    }
+
+    @Test
+    fun aiStudioCopilot_detectsPromptFixesAndTextOverlays() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val copilot = com.example.data.engine.AiStudioCopilot(ctx, com.example.data.network.LocalAiBridgeClient(OkHttpClient()))
+
+        assertEquals(
+            com.example.data.engine.CopilotFixAction.START_TERMUX_BRIDGE,
+            copilot.detectRequestedFix("please fix bridge offline error"),
+        )
+        assertEquals(
+            com.example.data.engine.CopilotFixAction.SWITCH_HYBRID_AUTO,
+            copilot.detectRequestedFix("run without termux in hybrid mode"),
+        )
+        assertEquals(
+            com.example.data.engine.CopilotFixAction.CLEAR_CHECKPOINT,
+            copilot.detectRequestedFix("clear stuck checkpoint"),
+        )
+        assertEquals(
+            com.example.data.engine.CopilotFixAction.DOWNLOAD_BEST_AGENT,
+            copilot.detectRequestedFix("download qwen model"),
+        )
+        assertEquals(
+            com.example.data.engine.CopilotFixAction.ENABLE_SELF_HEAL,
+            copilot.detectRequestedFix("kuch error aa raha hai fix karo"),
+        )
+        assertEquals(
+            "VIRAL CLIP",
+            copilot.extractQuotedOrKeywordText("neon glow contrast text 'viral clip'"),
+        )
+    }
+
+    @Test
+    fun autoClipsEngine_detectsUrlsHandlesAndBuildsChannelSeoKit() {
+        assertTrue(com.example.data.engine.AutoClipsEngine.isChannelUrl("https://youtube.com/@MrBeast"))
+        assertTrue(com.example.data.engine.AutoClipsEngine.isChannelUrl("@TechBurner"))
+        assertFalse(com.example.data.engine.AutoClipsEngine.isChannelUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+        assertEquals(
+            "dQw4w9WgXcQ",
+            com.example.data.engine.AutoClipsEngine.extractYouTubeVideoId("https://youtube.com/shorts/dQw4w9WgXcQ?si=1"),
+        )
+        assertEquals(
+            "SomeCreator",
+            com.example.data.engine.AutoClipsEngine.extractHandle("https://youtube.com/@SomeCreator/videos"),
+        )
+
+        val kit = com.example.data.engine.AutoClipsEngine.buildChannelSeoKit("AI & Future Tech")
+        assertTrue(kit.channelBio.contains("AI & Future Tech"))
+        assertTrue(kit.defaultHashtags.contains("#Shorts"))
+        assertTrue(kit.channelKeywords.contains("ai future tech", ignoreCase = true))
+    }
+
+    @Test
+    fun roomDatabaseV3_storesClipQueueScheduledItemsAndChatMessages() = kotlinx.coroutines.runBlocking {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(ctx, com.example.data.local.MrYouTubeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val now = 1_700_000_000_000L
+            val clipDao = db.clipQueueDao()
+            clipDao.upsertClip(
+                com.example.data.local.ClipQueueEntity(
+                    title = "Saved Only",
+                    description = "d",
+                    tags = "t",
+                    hashtags = "#Shorts",
+                    status = "SAVED",
+                    scheduledAtMillis = 0L,
+                ),
+            )
+            clipDao.upsertClip(
+                com.example.data.local.ClipQueueEntity(
+                    title = "Due Clip",
+                    description = "d",
+                    tags = "t",
+                    hashtags = "#Shorts",
+                    status = "SCHEDULED",
+                    scheduledAtMillis = now - 5_000L,
+                ),
+            )
+            clipDao.upsertClip(
+                com.example.data.local.ClipQueueEntity(
+                    title = "Future Clip",
+                    description = "d",
+                    tags = "t",
+                    hashtags = "#Shorts",
+                    status = "SCHEDULED",
+                    scheduledAtMillis = now + 60_000L,
+                ),
+            )
+
+            val due = clipDao.getDueScheduledClips(now)
+            assertEquals(1, due.size)
+            assertEquals("Due Clip", due.first().title)
+
+            val chatDao = db.chatMessageDao()
+            chatDao.insertMessage(com.example.data.local.ChatMessageEntity(role = "USER", text = "hi", timestampMillis = 100L))
+            chatDao.insertMessage(com.example.data.local.ChatMessageEntity(role = "ASSISTANT", text = "hello", timestampMillis = 200L))
+            val messages = chatDao.observeAllMessages().first()
+            assertEquals(2, messages.size)
+            assertEquals("USER", messages[0].role)
+            assertEquals("hello", messages[1].text)
+            chatDao.clearAll()
+            assertEquals(0, chatDao.observeAllMessages().first().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun themeEngine_resolvesHackerMatrixAndAllThemePalettes() {
+        assertEquals(
+            com.example.data.preferences.AppThemeMode.HACKER_MATRIX,
+            com.example.data.preferences.AppThemeMode.fromName("HACKER_MATRIX"),
+        )
+        assertEquals(
+            com.example.data.preferences.AppThemeMode.LIQUID_OBSIDIAN,
+            com.example.data.preferences.AppThemeMode.fromName("UNKNOWN_THEME"),
+        )
+
+        val hacker = com.example.ui.theme.paletteForTheme(com.example.data.preferences.AppThemeMode.HACKER_MATRIX)
+        assertTrue(hacker.isTerminalGrid)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF00FF41), hacker.primary)
+
+        val liquid = com.example.ui.theme.paletteForTheme(com.example.data.preferences.AppThemeMode.LIQUID_OBSIDIAN)
+        assertFalse(liquid.isTerminalGrid)
+    }
+
+    @Test
+    fun appEncyclopedia_containsDeveloperCreditsAndFiltersEveryCategory() {
+        assertEquals("Sajan Rana", com.example.ui.screens.DeveloperCredits.NAME)
+        assertEquals("+91 7449689173", com.example.ui.screens.DeveloperCredits.PHONE)
+        assertEquals("sajanrana602@gmail.com", com.example.ui.screens.DeveloperCredits.EMAIL)
+
+        com.example.data.docs.EncyclopediaCategory.entries.forEach { cat ->
+            val items = com.example.data.docs.AppEncyclopedia.filterEntries(cat, "")
+            assertTrue("Expected entries for category $cat", items.isNotEmpty())
+        }
+
+        val hackerDocs = com.example.data.docs.AppEncyclopedia.filterEntries(
+            com.example.data.docs.EncyclopediaCategory.ALL,
+            "Hacker Matrix",
+        )
+        assertTrue(hackerDocs.isNotEmpty())
+
+        val devDocs = com.example.data.docs.AppEncyclopedia.filterEntries(
+            com.example.data.docs.EncyclopediaCategory.ALL,
+            "Sajan Rana",
+        )
+        assertTrue(devDocs.isNotEmpty())
+    }
+
+    @Test
+    fun aiStudioCopilot_computesAccurateCenterCropBounds() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val copilot = com.example.data.engine.AiStudioCopilot(ctx, com.example.data.network.LocalAiBridgeClient(OkHttpClient()))
+
+        val portraitRect = copilot.computeCenterCropRect(
+            width = 1920,
+            height = 1080,
+            targetRatio = 9f / 16f,
+        )
+        assertEquals(1080, portraitRect.height())
+        assertEquals(607, portraitRect.width())
+
+        val squareRect = copilot.computeCenterCropRect(
+            width = 1200,
+            height = 800,
+            targetRatio = 1f,
+        )
+        assertEquals(800, squareRect.width())
+        assertEquals(800, squareRect.height())
+        assertEquals(200, squareRect.left)
+    }
+
+    @Test
+    fun autoClipsEngine_resolvesClipStartOffsetsSafely() {
+        val twoMinUs = 120_000_000L
+        assertEquals(
+            0L,
+            com.example.data.engine.AutoClipsEngine.resolveStartOffsetUs(
+                totalDurationUs = twoMinUs,
+                clipDurationSec = 60,
+                offset = com.example.data.engine.ClipStartOffset.HOOK_0S,
+            ),
+        )
+        assertEquals(
+            15_000_000L,
+            com.example.data.engine.AutoClipsEngine.resolveStartOffsetUs(
+                totalDurationUs = twoMinUs,
+                clipDurationSec = 60,
+                offset = com.example.data.engine.ClipStartOffset.MID_15S,
+            ),
+        )
+        assertEquals(
+            30_000_000L,
+            com.example.data.engine.AutoClipsEngine.resolveStartOffsetUs(
+                totalDurationUs = twoMinUs,
+                clipDurationSec = 60,
+                offset = com.example.data.engine.ClipStartOffset.CLIMAX_30S,
+            ),
+        )
+        // Auto mode starts around 25% of total duration when comfortably longer than clip duration
+        val autoStart = com.example.data.engine.AutoClipsEngine.resolveStartOffsetUs(
+            totalDurationUs = twoMinUs,
+            clipDurationSec = 60,
+            offset = com.example.data.engine.ClipStartOffset.AUTO,
+        )
+        assertTrue(autoStart > 0L && autoStart <= twoMinUs - 60_000_000L)
+
+        // Short clip clamps cleanly to 0..safeMaxStart (never out of bounds)
+        val shortStart = com.example.data.engine.AutoClipsEngine.resolveStartOffsetUs(
+            totalDurationUs = 20_000_000L,
+            clipDurationSec = 60,
+            offset = com.example.data.engine.ClipStartOffset.CLIMAX_30S,
+        )
+        assertEquals(15_000_000L, shortStart)
     }
 }

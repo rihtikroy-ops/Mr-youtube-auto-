@@ -13,8 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ModelAssetEntity::class,
         PipelineLogEntity::class,
         PipelineRunEntity::class,
+        ClipQueueEntity::class,
+        ChatMessageEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class MrYouTubeDatabase : RoomDatabase() {
@@ -22,6 +24,8 @@ abstract class MrYouTubeDatabase : RoomDatabase() {
     abstract fun modelAssetDao(): ModelAssetDao
     abstract fun pipelineLogDao(): PipelineLogDao
     abstract fun pipelineRunDao(): PipelineRunDao
+    abstract fun clipQueueDao(): ClipQueueDao
+    abstract fun chatMessageDao(): ChatMessageDao
 
     companion object {
         @Volatile
@@ -33,6 +37,49 @@ abstract class MrYouTubeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS clip_queue (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        sourceUrl TEXT NOT NULL DEFAULT '',
+                        sourceChannel TEXT NOT NULL DEFAULT '',
+                        title TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        tags TEXT NOT NULL,
+                        hashtags TEXT NOT NULL,
+                        thumbnailPrompt TEXT NOT NULL DEFAULT '',
+                        localVideoPath TEXT NOT NULL DEFAULT '',
+                        localThumbnailPath TEXT NOT NULL DEFAULT '',
+                        ratio TEXT NOT NULL DEFAULT '9:16',
+                        quality TEXT NOT NULL DEFAULT '1080p',
+                        filterName TEXT NOT NULL DEFAULT 'Cinematic',
+                        transitionName TEXT NOT NULL DEFAULT 'Fade',
+                        durationSec INTEGER NOT NULL DEFAULT 60,
+                        scheduledAtMillis INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'SAVED',
+                        isRandomAuto INTEGER NOT NULL DEFAULT 0,
+                        youtubeVideoId TEXT NOT NULL DEFAULT '',
+                        createdAtMillis INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        role TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        attachmentType TEXT NOT NULL DEFAULT 'NONE',
+                        attachmentPath TEXT NOT NULL DEFAULT '',
+                        timestampMillis INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): MrYouTubeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -40,7 +87,7 @@ abstract class MrYouTubeDatabase : RoomDatabase() {
                     MrYouTubeDatabase::class.java,
                     "mr_youtube_auto.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

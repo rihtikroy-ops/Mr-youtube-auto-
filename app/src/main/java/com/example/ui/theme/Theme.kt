@@ -5,31 +5,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.dp
+import com.example.data.preferences.AppThemeMode
 
-private val LiquidHorrorDarkColorScheme = darkColorScheme(
-    primary = NeonCyan,
-    onPrimary = VoidBlack,
-    primaryContainer = NeonCyanDim,
-    onPrimaryContainer = TextPrimary,
-    secondary = NeonCrimson,
-    onSecondary = TextPrimary,
-    secondaryContainer = NeonCrimsonDim,
-    onSecondaryContainer = TextPrimary,
-    tertiary = NeonViolet,
-    onTertiary = TextPrimary,
-    tertiaryContainer = NeonVioletDim,
-    onTertiaryContainer = TextPrimary,
-    background = VoidBlack,
-    onBackground = TextPrimary,
-    surface = ObsidianSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = GlassSurfaceElevated,
-    onSurfaceVariant = TextSecondary,
-    outline = GlassSurfaceStroke,
-    error = ErrorRed,
-    onError = VoidBlack,
-)
+val LocalAppPalette = staticCompositionLocalOf { paletteForTheme(AppThemeMode.LIQUID_OBSIDIAN) }
 
 val LiquidShapes = Shapes(
     small = RoundedCornerShape(14.dp),
@@ -40,12 +21,40 @@ val LiquidShapes = Shapes(
 
 @Composable
 fun MrYouTubeAutoTheme(
+    themeMode: AppThemeMode = AppThemeMode.LIQUID_OBSIDIAN,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = LiquidHorrorDarkColorScheme,
-        typography = Typography,
-        shapes = LiquidShapes,
-        content = content,
+    val palette = paletteForTheme(themeMode)
+    val scheme = darkColorScheme(
+        primary = palette.primary,
+        onPrimary = palette.voidBg,
+        primaryContainer = palette.primary.copy(alpha = 0.25f),
+        onPrimaryContainer = palette.textPrimary,
+        secondary = palette.secondary,
+        onSecondary = palette.textPrimary,
+        secondaryContainer = palette.secondary.copy(alpha = 0.25f),
+        onSecondaryContainer = palette.textPrimary,
+        tertiary = palette.tertiary,
+        onTertiary = palette.textPrimary,
+        tertiaryContainer = palette.tertiary.copy(alpha = 0.25f),
+        onTertiaryContainer = palette.textPrimary,
+        background = palette.voidBg,
+        onBackground = palette.textPrimary,
+        surface = palette.surfaceBg,
+        onSurface = palette.textPrimary,
+        surfaceVariant = palette.cardTop,
+        onSurfaceVariant = palette.textSecondary,
+        outline = GlassSurfaceStroke,
+        error = ErrorRed,
+        onError = palette.voidBg,
     )
+
+    CompositionLocalProvider(LocalAppPalette provides palette) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = Typography,
+            shapes = LiquidShapes,
+            content = content,
+        )
+    }
 }

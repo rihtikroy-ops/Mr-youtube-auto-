@@ -22,17 +22,37 @@ enum class EngineMode(val label: String, val shortLabel: String) {
     }
 }
 
+enum class AppThemeMode(
+    val title: String,
+    val tagline: String,
+    val badgeHex: String,
+) {
+    LIQUID_OBSIDIAN("Liquid Obsidian", "Default Cyber Glass • Cyan & Crimson", "#00F5FF"),
+    HACKER_MATRIX("Hacker Terminal", "Matrix Green • Phosphor Code Grid", "#00FF41"),
+    CYBER_SYNTHWAVE("Cyber Synthwave", "Electric Magenta • Laser Violet", "#FF2E93"),
+    STEALTH_GOLD("Stealth Titanium", "Luxury Carbon • Champagne Gold", "#FFD166");
+
+    companion object {
+        fun fromName(name: String?): AppThemeMode =
+            entries.firstOrNull { it.name == name } ?: LIQUID_OBSIDIAN
+    }
+}
+
 data class AutomationSettings(
     val tutorialCompleted: Boolean = false,
     val automationEnabled: Boolean = false,
     val nicheConfigured: Boolean = false,
     val contentNiche: String = "",
     val customNichePrompt: String = "",
+    val masterAutomationPrompt: String = "",
     val visualStyle: String = "Cinematic Realistic",
     val researchQuery: String = "",
     val thumbnailAccentHex: String = "#00F5FF",
     val preferredUploadHour: Int = 20,
     val preferredUploadMinute: Int = 30,
+    val campaignDays: Int = 30, // 0 = continuous unlimited
+    val campaignStartDateMillis: Long = 0L, // 0L = start immediately from today
+    val campaignRunsCompleted: Int = 0,
     val youtubeConnected: Boolean = false,
     val youtubeChannelTitle: String = "",
     val oauthClientId: String = "",
@@ -52,6 +72,23 @@ data class AutomationSettings(
     val partTwoViewThreshold: Long = 5000L,
     val nextScheduledRunMillis: Long = 0L,
     val customBgmPath: String = "~/mr_youtube_auto/assets/bgm/ambient_bgm.mp3",
+    val elevenLabsApiKey: String = "",
+    val elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM",
+    val higgsfieldApiKey: String = "",
+    val higgsfieldApiSecret: String = "",
+    val autoSelfHealEnabled: Boolean = true,
+    val adminBiometricEnabled: Boolean = true,
+    val randomAutoPilotEnabled: Boolean = false,
+    val randomAutoPilotHour: Int = 20,
+    val randomAutoPilotMinute: Int = 0,
+    val randomPreferredRatio: String = "9:16",
+    val randomPreferredQuality: String = "1080p",
+    val randomChannelKitSummary: String = "",
+    val clipChannelUrl: String = "",
+    val autoClipApprovalRequired: Boolean = true,
+    val appThemeMode: String = AppThemeMode.LIQUID_OBSIDIAN.name,
+    val reducedMotion: Boolean = false,
+    val hapticsEnabled: Boolean = true,
 ) {
     fun effectiveResearchQuery(): String {
         val q = researchQuery.trim()
@@ -62,7 +99,11 @@ data class AutomationSettings(
 
     fun resolvedEngineMode(): EngineMode = EngineMode.fromName(engineMode)
 
+    fun resolvedThemeMode(): AppThemeMode = AppThemeMode.fromName(appThemeMode)
+
     fun hasResumeCheckpoint(): Boolean = lastCheckpointJson.isNotBlank() && lastCheckpointStage.isNotBlank()
+
+    fun isCampaignComplete(): Boolean = campaignDays > 0 && campaignRunsCompleted >= campaignDays
 }
 
 class AppPreferences(private val context: Context) {
@@ -73,11 +114,15 @@ class AppPreferences(private val context: Context) {
         val NICHE_CONFIGURED = booleanPreferencesKey("niche_configured")
         val CONTENT_NICHE = stringPreferencesKey("content_niche")
         val CUSTOM_NICHE_PROMPT = stringPreferencesKey("custom_niche_prompt")
+        val MASTER_AUTOMATION_PROMPT = stringPreferencesKey("master_automation_prompt")
         val VISUAL_STYLE = stringPreferencesKey("visual_style")
         val RESEARCH_QUERY = stringPreferencesKey("research_query")
         val THUMBNAIL_ACCENT_HEX = stringPreferencesKey("thumbnail_accent_hex")
         val UPLOAD_HOUR = intPreferencesKey("upload_hour")
         val UPLOAD_MINUTE = intPreferencesKey("upload_minute")
+        val CAMPAIGN_DAYS = intPreferencesKey("campaign_days")
+        val CAMPAIGN_START_DATE = longPreferencesKey("campaign_start_date")
+        val CAMPAIGN_RUNS_COMPLETED = intPreferencesKey("campaign_runs_completed")
         val YT_CONNECTED = booleanPreferencesKey("yt_connected")
         val YT_CHANNEL_TITLE = stringPreferencesKey("yt_channel_title")
         val OAUTH_CLIENT_ID = stringPreferencesKey("oauth_client_id")
@@ -97,6 +142,23 @@ class AppPreferences(private val context: Context) {
         val PART_TWO_THRESHOLD = longPreferencesKey("part_two_threshold")
         val NEXT_SCHEDULED_MILLIS = longPreferencesKey("next_scheduled_millis")
         val BGM_PATH = stringPreferencesKey("bgm_path")
+        val ELEVENLABS_API_KEY = stringPreferencesKey("elevenlabs_api_key")
+        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
+        val HIGGSFIELD_API_KEY = stringPreferencesKey("higgsfield_api_key")
+        val HIGGSFIELD_API_SECRET = stringPreferencesKey("higgsfield_api_secret")
+        val AUTO_SELF_HEAL = booleanPreferencesKey("auto_self_heal")
+        val ADMIN_BIOMETRIC_ENABLED = booleanPreferencesKey("admin_biometric_enabled")
+        val RANDOM_AUTOPILOT_ENABLED = booleanPreferencesKey("random_autopilot_enabled")
+        val RANDOM_AUTOPILOT_HOUR = intPreferencesKey("random_autopilot_hour")
+        val RANDOM_AUTOPILOT_MINUTE = intPreferencesKey("random_autopilot_minute")
+        val RANDOM_PREFERRED_RATIO = stringPreferencesKey("random_preferred_ratio")
+        val RANDOM_PREFERRED_QUALITY = stringPreferencesKey("random_preferred_quality")
+        val RANDOM_CHANNEL_KIT_SUMMARY = stringPreferencesKey("random_channel_kit_summary")
+        val CLIP_CHANNEL_URL = stringPreferencesKey("clip_channel_url")
+        val AUTO_CLIP_APPROVAL = booleanPreferencesKey("auto_clip_approval_required")
+        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
     }
 
     val settingsFlow: Flow<AutomationSettings> = context.mrYouTubePrefs.data.map { p ->
@@ -106,11 +168,15 @@ class AppPreferences(private val context: Context) {
             nicheConfigured = p[Keys.NICHE_CONFIGURED] ?: false,
             contentNiche = p[Keys.CONTENT_NICHE] ?: "",
             customNichePrompt = p[Keys.CUSTOM_NICHE_PROMPT] ?: "",
+            masterAutomationPrompt = p[Keys.MASTER_AUTOMATION_PROMPT] ?: "",
             visualStyle = p[Keys.VISUAL_STYLE] ?: "Cinematic Realistic",
             researchQuery = p[Keys.RESEARCH_QUERY] ?: "",
             thumbnailAccentHex = p[Keys.THUMBNAIL_ACCENT_HEX] ?: "#00F5FF",
             preferredUploadHour = p[Keys.UPLOAD_HOUR] ?: 20,
             preferredUploadMinute = p[Keys.UPLOAD_MINUTE] ?: 30,
+            campaignDays = p[Keys.CAMPAIGN_DAYS] ?: 30,
+            campaignStartDateMillis = p[Keys.CAMPAIGN_START_DATE] ?: 0L,
+            campaignRunsCompleted = p[Keys.CAMPAIGN_RUNS_COMPLETED] ?: 0,
             youtubeConnected = p[Keys.YT_CONNECTED] ?: false,
             youtubeChannelTitle = p[Keys.YT_CHANNEL_TITLE] ?: "",
             oauthClientId = p[Keys.OAUTH_CLIENT_ID] ?: "",
@@ -130,6 +196,23 @@ class AppPreferences(private val context: Context) {
             partTwoViewThreshold = p[Keys.PART_TWO_THRESHOLD] ?: 5000L,
             nextScheduledRunMillis = p[Keys.NEXT_SCHEDULED_MILLIS] ?: 0L,
             customBgmPath = p[Keys.BGM_PATH] ?: "~/mr_youtube_auto/assets/bgm/ambient_bgm.mp3",
+            elevenLabsApiKey = p[Keys.ELEVENLABS_API_KEY] ?: "",
+            elevenLabsVoiceId = p[Keys.ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM",
+            higgsfieldApiKey = p[Keys.HIGGSFIELD_API_KEY] ?: "",
+            higgsfieldApiSecret = p[Keys.HIGGSFIELD_API_SECRET] ?: "",
+            autoSelfHealEnabled = p[Keys.AUTO_SELF_HEAL] ?: true,
+            adminBiometricEnabled = p[Keys.ADMIN_BIOMETRIC_ENABLED] ?: true,
+            randomAutoPilotEnabled = p[Keys.RANDOM_AUTOPILOT_ENABLED] ?: false,
+            randomAutoPilotHour = p[Keys.RANDOM_AUTOPILOT_HOUR] ?: 20,
+            randomAutoPilotMinute = p[Keys.RANDOM_AUTOPILOT_MINUTE] ?: 0,
+            randomPreferredRatio = p[Keys.RANDOM_PREFERRED_RATIO] ?: "9:16",
+            randomPreferredQuality = p[Keys.RANDOM_PREFERRED_QUALITY] ?: "1080p",
+            randomChannelKitSummary = p[Keys.RANDOM_CHANNEL_KIT_SUMMARY] ?: "",
+            clipChannelUrl = p[Keys.CLIP_CHANNEL_URL] ?: "",
+            autoClipApprovalRequired = p[Keys.AUTO_CLIP_APPROVAL] ?: true,
+            appThemeMode = p[Keys.APP_THEME_MODE] ?: AppThemeMode.LIQUID_OBSIDIAN.name,
+            reducedMotion = p[Keys.REDUCED_MOTION] ?: false,
+            hapticsEnabled = p[Keys.HAPTICS_ENABLED] ?: true,
         )
     }
 
@@ -154,6 +237,39 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun saveMasterPromptPlan(
+        masterPrompt: String,
+        niche: String,
+        customPrompt: String,
+        visualStyle: String,
+        researchQuery: String,
+        accentHex: String,
+        languageMode: String,
+        uploadHour: Int,
+        uploadMinute: Int,
+        campaignDays: Int,
+        startDateMillis: Long,
+        nextRunMillis: Long,
+    ) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.MASTER_AUTOMATION_PROMPT] = masterPrompt.trim()
+            it[Keys.CONTENT_NICHE] = niche.trim()
+            it[Keys.CUSTOM_NICHE_PROMPT] = customPrompt.trim()
+            it[Keys.VISUAL_STYLE] = visualStyle.trim().ifBlank { "Cinematic Realistic" }
+            it[Keys.RESEARCH_QUERY] = researchQuery.trim()
+            it[Keys.THUMBNAIL_ACCENT_HEX] = accentHex.trim().ifBlank { "#00F5FF" }
+            it[Keys.LANGUAGE_MODE] = languageMode
+            it[Keys.UPLOAD_HOUR] = uploadHour.coerceIn(0, 23)
+            it[Keys.UPLOAD_MINUTE] = uploadMinute.coerceIn(0, 59)
+            it[Keys.CAMPAIGN_DAYS] = campaignDays.coerceAtLeast(0)
+            it[Keys.CAMPAIGN_START_DATE] = startDateMillis.coerceAtLeast(0L)
+            it[Keys.CAMPAIGN_RUNS_COMPLETED] = 0
+            it[Keys.NICHE_CONFIGURED] = true
+            it[Keys.AUTOMATION_ENABLED] = true
+            it[Keys.NEXT_SCHEDULED_MILLIS] = nextRunMillis
+        }
+    }
+
     suspend fun setAutomationEnabled(enabled: Boolean, nextRunMillis: Long) {
         context.mrYouTubePrefs.edit {
             it[Keys.AUTOMATION_ENABLED] = enabled
@@ -165,6 +281,43 @@ class AppPreferences(private val context: Context) {
         context.mrYouTubePrefs.edit {
             it[Keys.UPLOAD_HOUR] = hour.coerceIn(0, 23)
             it[Keys.UPLOAD_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun setCampaignSchedule(campaignDays: Int, startDateMillis: Long, resetProgress: Boolean = false) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.CAMPAIGN_DAYS] = campaignDays.coerceAtLeast(0)
+            it[Keys.CAMPAIGN_START_DATE] = startDateMillis.coerceAtLeast(0L)
+            if (resetProgress) it[Keys.CAMPAIGN_RUNS_COMPLETED] = 0
+        }
+    }
+
+    suspend fun incrementCampaignRunsCompleted(): Int {
+        var nextCount = 0
+        context.mrYouTubePrefs.edit {
+            nextCount = (it[Keys.CAMPAIGN_RUNS_COMPLETED] ?: 0) + 1
+            it[Keys.CAMPAIGN_RUNS_COMPLETED] = nextCount
+        }
+        return nextCount
+    }
+
+    suspend fun resetCampaignProgress() {
+        context.mrYouTubePrefs.edit { it[Keys.CAMPAIGN_RUNS_COMPLETED] = 0 }
+    }
+
+    suspend fun setStudioAiConfig(
+        elevenLabsApiKey: String,
+        elevenLabsVoiceId: String,
+        higgsfieldApiKey: String,
+        higgsfieldApiSecret: String,
+        autoSelfHealEnabled: Boolean,
+    ) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.ELEVENLABS_API_KEY] = elevenLabsApiKey.trim()
+            it[Keys.ELEVENLABS_VOICE_ID] = elevenLabsVoiceId.trim().ifBlank { "21m00Tcm4TlvDq8ikWAM" }
+            it[Keys.HIGGSFIELD_API_KEY] = higgsfieldApiKey.trim()
+            it[Keys.HIGGSFIELD_API_SECRET] = higgsfieldApiSecret.trim()
+            it[Keys.AUTO_SELF_HEAL] = autoSelfHealEnabled
         }
     }
 
@@ -259,5 +412,48 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setBgmPath(path: String) {
         context.mrYouTubePrefs.edit { it[Keys.BGM_PATH] = path.trim() }
+    }
+
+    suspend fun setAdminBiometricEnabled(enabled: Boolean) {
+        context.mrYouTubePrefs.edit { it[Keys.ADMIN_BIOMETRIC_ENABLED] = enabled }
+    }
+
+    suspend fun setRandomAutoPilotConfig(
+        enabled: Boolean,
+        hour: Int,
+        minute: Int,
+        ratio: String,
+        quality: String,
+    ) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.RANDOM_AUTOPILOT_ENABLED] = enabled
+            it[Keys.RANDOM_AUTOPILOT_HOUR] = hour.coerceIn(0, 23)
+            it[Keys.RANDOM_AUTOPILOT_MINUTE] = minute.coerceIn(0, 59)
+            it[Keys.RANDOM_PREFERRED_RATIO] = ratio
+            it[Keys.RANDOM_PREFERRED_QUALITY] = quality
+        }
+    }
+
+    suspend fun setRandomChannelKitSummary(summary: String) {
+        context.mrYouTubePrefs.edit { it[Keys.RANDOM_CHANNEL_KIT_SUMMARY] = summary }
+    }
+
+    suspend fun setClipPreferences(channelUrl: String, approvalRequired: Boolean) {
+        context.mrYouTubePrefs.edit {
+            it[Keys.CLIP_CHANNEL_URL] = channelUrl.trim()
+            it[Keys.AUTO_CLIP_APPROVAL] = approvalRequired
+        }
+    }
+
+    suspend fun setAppThemeMode(mode: AppThemeMode) {
+        context.mrYouTubePrefs.edit { it[Keys.APP_THEME_MODE] = mode.name }
+    }
+
+    suspend fun setReducedMotion(enabled: Boolean) {
+        context.mrYouTubePrefs.edit { it[Keys.REDUCED_MOTION] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.mrYouTubePrefs.edit { it[Keys.HAPTICS_ENABLED] = enabled }
     }
 }

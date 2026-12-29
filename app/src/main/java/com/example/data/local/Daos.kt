@@ -63,3 +63,30 @@ interface PipelineRunDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRun(run: PipelineRunEntity)
 }
+
+@Dao
+interface ClipQueueDao {
+    @Query("SELECT * FROM clip_queue ORDER BY createdAtMillis DESC")
+    fun observeAllClips(): Flow<List<ClipQueueEntity>>
+
+    @Query("SELECT * FROM clip_queue WHERE status = 'SCHEDULED' AND scheduledAtMillis > 0 AND scheduledAtMillis <= :nowMillis ORDER BY scheduledAtMillis ASC")
+    suspend fun getDueScheduledClips(nowMillis: Long): List<ClipQueueEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertClip(clip: ClipQueueEntity): Long
+
+    @Query("DELETE FROM clip_queue WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface ChatMessageDao {
+    @Query("SELECT * FROM chat_messages ORDER BY timestampMillis ASC")
+    fun observeAllMessages(): Flow<List<ChatMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessage(message: ChatMessageEntity): Long
+
+    @Query("DELETE FROM chat_messages")
+    suspend fun clearAll()
+}

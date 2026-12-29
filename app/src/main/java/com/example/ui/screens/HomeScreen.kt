@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,21 +25,34 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +91,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val PROMPT_PRESETS = listOf(
+    "Horror Hindi 30d" to "30 din roz raat 9 baje Dark Horror Mysteries Hindi shorts viral neon thumbnail ke saath auto upload karo",
+    "AI Tech 30d" to "Automate AI & Future Tech viral Shorts daily at 20:00 for 30 days with Cyberpunk Neon visuals and punchy captions",
+    "Finance Hinglish 15d" to "15 days daily 7 pm Finance & Wealth smart money tips Hinglish shorts with 3D Futuristic thumbnail",
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     settings: AutomationSettings,
@@ -93,14 +115,60 @@ fun HomeScreen(
     onOpenModels: () -> Unit,
     onOpenHistory: () -> Unit,
     onUpdateUploadTime: (Int, Int) -> Unit,
+    onUpdateCampaignSchedule: (Int, Long) -> Unit,
+    onApplyMasterPrompt: (String, Boolean) -> Unit,
     onSelectLanguage: (String) -> Unit,
     onRefreshBridge: () -> Unit,
 ) {
     val verifiedModels = models.count { it.status == ModelStatus.VERIFIED.name }
     val nextRunText = if (settings.automationEnabled && settings.nextScheduledRunMillis > 0L) {
-        SimpleDateFormat("EEE, HH:mm", Locale.getDefault()).format(Date(settings.nextScheduledRunMillis))
+        SimpleDateFormat("EEE, dd MMM HH:mm", Locale.getDefault()).format(Date(settings.nextScheduledRunMillis))
     } else {
         "Paused"
+    }
+    var promptText by remember(settings.masterAutomationPrompt) {
+        mutableStateOf(settings.masterAutomationPrompt)
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val startDateLabel = if (settings.campaignStartDateMillis > 0L) {
+        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(settings.campaignStartDateMillis))
+    } else {
+        "Today (Immediate)"
+    }
+    val campaignProgressLabel = if (settings.campaignDays > 0) {
+        "Day ${settings.campaignRunsCompleted} / ${settings.campaignDays}"
+    } else {
+        "Unlimited (${settings.campaignRunsCompleted} runs)"
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = if (settings.campaignStartDateMillis > 0L) {
+                settings.campaignStartDateMillis
+            } else {
+                System.currentTimeMillis()
+            },
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val chosen = datePickerState.selectedDateMillis ?: 0L
+                        onUpdateCampaignSchedule(settings.campaignDays, chosen)
+                        showDatePicker = false
+                    },
+                ) { Text("Set Date", color = NeonCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
     }
 
     LazyColumn(
@@ -188,7 +256,7 @@ fun HomeScreen(
                             .fillMaxWidth(0.76f),
                     ) {
                         Text(
-                            text = "ANY NICHE  •  ON-DEVICE AI",
+                            text = "AI CAMPAIGN AGENT  •  $campaignProgressLabel",
                             style = MaterialTheme.typography.labelMedium,
                             color = NeonCyan,
                         )
@@ -200,13 +268,102 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = if (settings.resolvedEngineMode() == com.example.data.preferences.EngineMode.TERMUX) {
-                                "Termux Mode • Qwen 3B • Piper • Whisper • SD 1.5"
-                            } else {
-                                "Termux-Free Inbuilt • TTS • MediaCodec MP4 • Hybrid AI"
+                            text = buildString {
+                                append(
+                                    if (settings.resolvedEngineMode() == com.example.data.preferences.EngineMode.TERMUX) {
+                                        "Qwen 3B • Whisper • SD 1.5"
+                                    } else {
+                                        "Hybrid AI • Neural TTS • MediaCodec"
+                                    },
+                                )
+                                if (settings.elevenLabsApiKey.isNotBlank()) append(" • ElevenLabs")
+                                if (settings.higgsfieldApiKey.isNotBlank()) append(" • Higgsfield")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1-PROMPT AI MONTH AUTOMATION AGENT CARD
+        item {
+            LiquidGlassCard(
+                cornerRadius = 24.dp,
+                accentPrimary = NeonCyan,
+                accentSecondary = NeonMint,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.RocketLaunch,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "1-Prompt AI Month Campaign Setup",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                    }
+                    Text(
+                        text = "Write one prompt (English or Hinglish) for your whole month. AI configures niche, style, language, SEO tags/hashtags, start date, time, and duration automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = promptText,
+                        onValueChange = { promptText = it },
+                        label = { Text("Your Monthly Automation Prompt") },
+                        placeholder = { Text("e.g. 30 din roz raat 9 baje Horror Hindi Shorts viral neon thumbnail") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("master_prompt_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NeonCyan,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PROMPT_PRESETS.forEach { (label, presetPrompt) ->
+                            LiquidChip(
+                                label = label,
+                                selected = promptText.trim() == presetPrompt,
+                                onClick = { promptText = presetPrompt },
+                                accent = NeonViolet,
+                                testTag = "prompt_preset_${label.lowercase().replace(" ", "_")}",
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidNeonButton(
+                            text = "Auto-Setup Month",
+                            icon = Icons.Rounded.AutoAwesome,
+                            accentStart = NeonCyan,
+                            accentEnd = NeonMint,
+                            enabled = promptText.isNotBlank(),
+                            testTag = "apply_master_prompt_button",
+                            onClick = { onApplyMasterPrompt(promptText, false) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        LiquidNeonButton(
+                            text = "Setup & Run #1",
+                            icon = Icons.Rounded.PlayArrow,
+                            accentStart = NeonViolet,
+                            accentEnd = NeonCyan,
+                            enabled = promptText.isNotBlank() && !transient.isPipelineRunning,
+                            testTag = "apply_and_run_master_prompt_button",
+                            onClick = { onApplyMasterPrompt(promptText, true) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -259,13 +416,13 @@ fun HomeScreen(
                         )
                     } else {
                         Text(
-                            text = "Not configured yet — choose your video type first",
+                            text = "Not configured yet — use the AI Prompt Box above or tap Choose Niche",
                             style = MaterialTheme.typography.titleSmall,
                             color = NeonAmber,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Automation will not start until you select your niche (Science, Tech, Motivation, History, Finance, Gaming, Horror, or Custom).",
+                            text = "Automation needs a target niche (Science, Tech, Motivation, History, Finance, Gaming, Horror, or Custom).",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -304,7 +461,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Daily Automation Engine",
+                            text = "Daily Automation Engine • $campaignProgressLabel",
                             style = MaterialTheme.typography.titleSmall,
                             color = TextSecondary,
                         )
@@ -362,7 +519,7 @@ fun HomeScreen(
             }
         }
 
-        // System Telemetry Grid (Fixed: Videos Logged now navigates to History!)
+        // System Telemetry Grid
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -417,7 +574,7 @@ fun HomeScreen(
             }
         }
 
-        // Preferred Upload Time & Script Language Picker
+        // Date + Daily Upload Time + Campaign Duration ("Kitne Din Tak") + Script Language Picker
         item {
             LiquidGlassCard(
                 cornerRadius = 24.dp,
@@ -429,16 +586,45 @@ fun HomeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Schedule, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Daily Upload Slot & Script Language", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text("Campaign Date, Time & Duration", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     }
                     Spacer(modifier = Modifier.height(12.dp))
+
+                    // Start Date row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Campaign Start Date", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            Text(
+                                text = startDateLabel,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NeonMint,
+                            )
+                        }
+                        LiquidNeonButton(
+                            text = "Pick Date",
+                            icon = Icons.Rounded.CalendarMonth,
+                            accentStart = NeonMint,
+                            accentEnd = NeonCyan,
+                            testTag = "pick_campaign_date_button",
+                            onClick = { showDatePicker = true },
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Daily Time Stepper row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column {
-                            Text("Scheduled Time", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            Text("Daily Upload Time", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                             Text(
                                 text = "%02d:%02d".format(settings.preferredUploadHour, settings.preferredUploadMinute),
                                 style = MaterialTheme.typography.headlineLarge,
@@ -477,6 +663,30 @@ fun HomeScreen(
                                 Icon(Icons.Rounded.Add, contentDescription = "Add 15 minutes", tint = NeonCrimson)
                             }
                             Text("MIN", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Run Duration ($campaignProgressLabel)", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            7 to "7 Days",
+                            15 to "15 Days",
+                            30 to "30 Days",
+                            60 to "60 Days",
+                            0 to "Unlimited",
+                        ).forEach { (days, label) ->
+                            LiquidChip(
+                                label = label,
+                                selected = settings.campaignDays == days,
+                                onClick = { onUpdateCampaignSchedule(days, settings.campaignStartDateMillis) },
+                                accent = if (days == 30) NeonMint else NeonCyan,
+                                testTag = "campaign_days_${days}",
+                            )
                         }
                     }
 

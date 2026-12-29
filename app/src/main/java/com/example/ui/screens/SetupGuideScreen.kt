@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -36,12 +37,14 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,10 +59,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.engine.TermuxConsoleState
 import com.example.data.engine.TermuxReadiness
 import com.example.data.network.BridgeHealthStatus
+import com.example.data.network.StudioCloudMediaClient
 import com.example.data.preferences.AutomationSettings
 import com.example.data.preferences.EngineMode
 import com.example.ui.components.InfoGuideTopic
@@ -79,13 +84,14 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 private val githubRepos = listOf(
-    Triple("ggerganov/llama.cpp", "Qwen 2.5 3B GGUF CPU/ARM64 runtime", "https://github.com/ggerganov/llama.cpp"),
+    Triple("ggerganov/llama.cpp", "Qwen 2.5 3B GGUF CPU/ARM64 runtime (script, tags, captions)", "https://github.com/ggerganov/llama.cpp"),
+    Triple("higgsfield-ai/higgsfield-client", "Official Higgsfield AI API client (cloud video & image studio)", "https://github.com/higgsfield-ai/higgsfield-client"),
     Triple("rhasspy/piper", "Offline neural TTS voiceover (EN & HI .wav)", "https://github.com/rhasspy/piper"),
     Triple("ggerganov/whisper.cpp", "Fast offline speech-to-SRT subtitles", "https://github.com/ggerganov/whisper.cpp"),
     Triple("leejet/stable-diffusion.cpp", "Quantized SD 1.5 vertical scene visuals", "https://github.com/leejet/stable-diffusion.cpp"),
     Triple("yt-dlp/yt-dlp", "Trending niche Shorts research (zero API fee)", "https://github.com/yt-dlp/yt-dlp"),
     Triple("FFmpeg/FFmpeg", "Ken Burns, xfade, grain, loudnorm & SRT burn-in", "https://github.com/FFmpeg/FFmpeg"),
-    Triple("Termux/termux-app", "On-device Linux engine powering the bridge", "https://github.com/termux/termux-app"),
+    Triple("Termux/termux-app", "On-device Linux engine powering mryt-cli & bridge", "https://github.com/termux/termux-app"),
 )
 
 @Composable
@@ -114,6 +120,7 @@ fun SetupGuideScreen(
     onUpdateBridgeUrl: (String) -> Unit,
     onUpdatePartTwoThreshold: (Long) -> Unit,
     onUpdateBgmPath: (String) -> Unit,
+    onUpdateStudioAiConfig: (String, String, String, String, Boolean) -> Unit,
     onPreviewScript: (String) -> Unit,
     onExportScript: (String) -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -130,6 +137,11 @@ fun SetupGuideScreen(
     var bridgeUrl by remember(settings.termuxBridgeUrl) { mutableStateOf(settings.termuxBridgeUrl) }
     var thresholdText by remember(settings.partTwoViewThreshold) { mutableStateOf(settings.partTwoViewThreshold.toString()) }
     var bgmPath by remember(settings.customBgmPath) { mutableStateOf(settings.customBgmPath) }
+    var elevenKey by remember(settings.elevenLabsApiKey) { mutableStateOf(settings.elevenLabsApiKey) }
+    var elevenVoiceId by remember(settings.elevenLabsVoiceId) { mutableStateOf(settings.elevenLabsVoiceId) }
+    var hfKeyId by remember(settings.higgsfieldApiKey) { mutableStateOf(settings.higgsfieldApiKey) }
+    var hfSecret by remember(settings.higgsfieldApiSecret) { mutableStateOf(settings.higgsfieldApiSecret) }
+    var autoHeal by remember(settings.autoSelfHealEnabled) { mutableStateOf(settings.autoSelfHealEnabled) }
     var manualOAuthInput by remember { mutableStateOf("") }
     var showAdvancedManual by remember { mutableStateOf(false) }
     val activeEngineMode = settings.resolvedEngineMode()
@@ -274,6 +286,134 @@ fun SetupGuideScreen(
                             color = NeonCyan,
                         )
                     }
+                }
+            }
+        }
+
+        // Studio AI Stack (Qwen • ElevenLabs • Higgsfield) + Auto-Self-Heal + Default CLI
+        item {
+            LiquidGlassCard(
+                cornerRadius = 24.dp,
+                accentPrimary = NeonCyan,
+                accentSecondary = NeonViolet,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Studio AI Stack (Qwen • ElevenLabs • Higgsfield)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    }
+                    Text(
+                        text = "Qwen 2.5 3B runs offline on-device (Models tab). ElevenLabs & Higgsfield are cloud APIs: add optional keys below for studio voices/visuals, or leave blank to auto-use free Neural TTS + SD 1.5 / Inbuilt HD scenes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Self-Heal On Errors", style = MaterialTheme.typography.labelLarge, color = NeonMint)
+                            Text(
+                                "If Termux/cloud hits any error, auto-recovers via Inbuilt Engine without stopping daily uploads.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = autoHeal,
+                            onCheckedChange = { autoHeal = it },
+                            modifier = Modifier.testTag("auto_self_heal_switch"),
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = elevenKey,
+                        onValueChange = { elevenKey = it },
+                        label = { Text("ElevenLabs API Key (xi-api-key, Optional)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("elevenlabs_key_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NeonCyan,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioCloudMediaClient.ELEVENLABS_VOICES.forEach { voice ->
+                            LiquidChip(
+                                label = voice.name,
+                                selected = elevenVoiceId == voice.id,
+                                onClick = { elevenVoiceId = voice.id },
+                                accent = NeonCyan,
+                                testTag = "voice_chip_${voice.id.take(6)}",
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = hfKeyId,
+                        onValueChange = { hfKeyId = it },
+                        label = { Text("Higgsfield API Key ID (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("higgsfield_key_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NeonViolet,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                    )
+                    OutlinedTextField(
+                        value = hfSecret,
+                        onValueChange = { hfSecret = it },
+                        label = { Text("Higgsfield API Secret (Optional)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("higgsfield_secret_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NeonViolet,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                    )
+
+                    LiquidNeonButton(
+                        text = "Save Studio AI & Self-Heal",
+                        icon = Icons.Rounded.Save,
+                        accentStart = NeonMint,
+                        accentEnd = NeonCyan,
+                        testTag = "save_studio_ai_button",
+                        onClick = {
+                            onUpdateStudioAiConfig(elevenKey, elevenVoiceId, hfKeyId, hfSecret, autoHeal)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    // Built-in default CLI reference (installed by setup.sh)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, tint = NeonMint, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Default Built-in CLI: mryt-cli", style = MaterialTheme.typography.labelLarge, color = NeonMint)
+                    }
+                    CopyCommandRow(
+                        label = "Diagnose & Auto-Repair Termux Locks/Cache",
+                        command = "mryt-cli doctor && mryt-cli bridge restart && mryt-cli status",
+                        onCopy = { clipboard.setText(AnnotatedString(it)) },
+                    )
                 }
             }
         }

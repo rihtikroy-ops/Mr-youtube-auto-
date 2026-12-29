@@ -14,6 +14,7 @@ import com.example.data.model.VideoScriptJson
 import com.example.data.model.VideoScriptValidator
 import com.example.data.network.LocalAiBridgeClient
 import com.example.data.network.OAuthClientConfig
+import com.example.data.network.StudioCloudMediaClient
 import com.example.data.network.YouTubeDataApi
 import com.example.data.network.YouTubeOAuthManager
 import com.example.data.preferences.AppPreferences
@@ -50,6 +51,7 @@ class SequentialPipelineOrchestrator(
     private val videoDao: VideoDao,
     private val logDao: PipelineLogDao,
     private val runDao: PipelineRunDao,
+    private val studioClient: StudioCloudMediaClient? = null,
 ) {
     private val cancelRequested = AtomicBoolean(false)
     private val nativeEngine = NativeShortsEngine(context)
@@ -127,17 +129,17 @@ class SequentialPipelineOrchestrator(
         val bridgeUrl = settings.termuxBridgeUrl
         val health = bridgeClient.checkHealth(bridgeUrl)
         if (!health.online) {
-            if (engineMode == EngineMode.AUTO) {
+            if (engineMode == EngineMode.AUTO || settings.autoSelfHealEnabled) {
                 log(
                     "hybrid_${UUID.randomUUID().toString().take(6)}",
                     PipelineStage.RESEARCH,
                     "INFO",
-                    "Termux bridge offline — Hybrid Auto switching directly to 100% Inbuilt Native Android Engine.",
+                    "Termux bridge offline — ${if (settings.autoSelfHealEnabled) "Auto-Self-Heal" else "Hybrid Auto"} running 100% Inbuilt + Studio AI pipeline.",
                 )
                 return runInbuiltNativePipeline(settings, onStageChanged)
             }
             val runId = "run_${UUID.randomUUID().toString().take(8)}"
-            val msg = "Local Termux AI bridge is offline ($bridgeUrl). Switch Engine Mode to Hybrid Auto or Inbuilt Only to run without Termux."
+            val msg = "Local Termux AI bridge is offline ($bridgeUrl). Switch Engine Mode to Hybrid Auto or enable Auto-Self-Heal."
             log(runId, PipelineStage.RESEARCH, "WARN", msg)
             runDao.upsertRun(
                 PipelineRunEntity(
@@ -225,7 +227,7 @@ class SequentialPipelineOrchestrator(
             unloadAndLog(runId, bridgeUrl, PipelineStage.SCRIPT)
         }
 
-        // Stage 3: Piper TTS Voiceover (English or Hindi)
+        // Stage 3: ElevenLabs (if configured) -> Termux Piper -> Android Neural TTS sync
         val wavPath: String
         if (ckpt.has("wav_path") && ckpt.optString("wav_path").isNotBlank()) {
             wavPath = ckpt.optString("wav_path")
@@ -233,19 +235,62 @@ class SequentialPipelineOrchestrator(
         } else {
             if (cancelRequested.get()) return cancelRun(runId, onStageChanged)
             notifyStage(onStageChanged, PipelineStage.VOICE, "Synthesizing voiceover (${settings.languageMode})...")
-            val voicePayload = JSONObject()
-                .put("run_id", runId)
-                .put("narration_script", script.narrationScript)
-                .put("language", settings.languageMode)
-            val voiceRes = bridgeClient.postStage(bridgeUrl, "/voice", voicePayload).getOrElse {
-                return handleStageError(runId, PipelineStage.VOICE, it.message ?: "Voiceover failed", onStageChanged)
+            val nativeDir = File(context.filesDir, "termux_runs/$runId").apply { mkdirs() }
+            var resolvedWavPath: String? = null
+
+            // Optional Studio Voice: ElevenLabs Cloud API
+            if (studioClient != null && settings.elevenLabsApiKey.isNotBlank()) {
+                val elFile = File(nativeDir, "elevenlabs_voice.wav")
+                val elRes = studioClient.synthesizeElevenLabsWav(
+                    apiKey = settings.elevenLabsApiKey,
+                    voiceId = settings.elevenLabsVoiceId,
+                    text = script.narrationScript,
+                    outWavFile = elFile,
+                )
+                if (elRes.isSuccess) {
+                    val up = bridgeClient.uploadVoiceWav(bridgeUrl, runId, elFile.readBytes())
+                    if (up.isSuccess) {
+                        resolvedWavPath = up.getOrThrow().optString("wav_path")
+                        log(runId, PipelineStage.VOICE, "INFO", "ElevenLabs voiceover synced to Termux: $resolvedWavPath")
+                    }
+                } else {
+                    log(runId, PipelineStage.VOICE, "WARN", "ElevenLabs skipped (${elRes.exceptionOrNull()?.message}) — auto-falling back to local TTS.")
+                }
             }
-            wavPath = voiceRes.optString("wav_path")
-            val warn = voiceRes.optString("warning")
-            if (warn.isNotBlank()) log(runId, PipelineStage.VOICE, "WARN", warn)
+
+            if (resolvedWavPath.isNullOrBlank()) {
+                val voicePayload = JSONObject()
+                    .put("run_id", runId)
+                    .put("narration_script", script.narrationScript)
+                    .put("language", settings.languageMode)
+                val bridgeVoiceRes = bridgeClient.postStage(bridgeUrl, "/voice", voicePayload)
+                if (bridgeVoiceRes.isSuccess) {
+                    val voiceJson = bridgeVoiceRes.getOrThrow()
+                    resolvedWavPath = voiceJson.optString("wav_path")
+                    val warn = voiceJson.optString("warning")
+                    if (warn.isNotBlank()) log(runId, PipelineStage.VOICE, "WARN", warn)
+                    log(runId, PipelineStage.VOICE, "INFO", "Piper voiceover saved (${voiceJson.optString("voice")}): $resolvedWavPath")
+                } else {
+                    val errMsg = bridgeVoiceRes.exceptionOrNull()?.message.orEmpty()
+                    if (errMsg.contains("piper", ignoreCase = true) || errMsg.contains("model missing", ignoreCase = true) || settings.autoSelfHealEnabled) {
+                        log(runId, PipelineStage.VOICE, "INFO", "Piper unavailable ($errMsg) — auto-healing via Android Neural TTS sync...")
+                        val ttsResult = nativeEngine.synthesizeVoiceover(nativeDir, script.narrationScript, settings.languageMode)
+                        if (!ttsResult.warning.isNullOrBlank()) {
+                            log(runId, PipelineStage.VOICE, "WARN", ttsResult.warning)
+                        }
+                        val uploadRes = bridgeClient.uploadVoiceWav(bridgeUrl, runId, ttsResult.wavFile.readBytes()).getOrElse { upErr ->
+                            return handleStageError(runId, PipelineStage.VOICE, upErr.message ?: "Failed syncing voiceover to Termux", onStageChanged, settings)
+                        }
+                        resolvedWavPath = uploadRes.optString("wav_path")
+                        log(runId, PipelineStage.VOICE, "INFO", "Android Neural TTS voiceover synced to Termux: $resolvedWavPath")
+                    } else {
+                        return handleStageError(runId, PipelineStage.VOICE, errMsg.ifBlank { "Voiceover failed" }, onStageChanged, settings)
+                    }
+                }
+            }
+            wavPath = resolvedWavPath
             ckpt.put("wav_path", wavPath)
             preferences.saveCheckpoint(PipelineStage.VOICE.name, ckpt.toString())
-            log(runId, PipelineStage.VOICE, "INFO", "Voiceover saved (${voiceRes.optString("voice")}): $wavPath")
             unloadAndLog(runId, bridgeUrl, PipelineStage.VOICE)
         }
 
@@ -257,9 +302,11 @@ class SequentialPipelineOrchestrator(
         } else {
             if (cancelRequested.get()) return cancelRun(runId, onStageChanged)
             notifyStage(onStageChanged, PipelineStage.CAPTIONS, "Generating SRT captions with whisper.cpp...")
-            val captionPayload = JSONObject().put("wav_path", wavPath)
+            val captionPayload = JSONObject()
+                .put("wav_path", wavPath)
+                .put("narration_script", script.narrationScript)
             val captionRes = bridgeClient.postStage(bridgeUrl, "/captions", captionPayload).getOrElse {
-                return handleStageError(runId, PipelineStage.CAPTIONS, it.message ?: "Caption generation failed", onStageChanged)
+                return handleStageError(runId, PipelineStage.CAPTIONS, it.message ?: "Caption generation failed", onStageChanged, settings)
             }
             srtPath = captionRes.optString("srt_path")
             ckpt.put("srt_path", srtPath)
@@ -268,12 +315,20 @@ class SequentialPipelineOrchestrator(
             unloadAndLog(runId, bridgeUrl, PipelineStage.CAPTIONS)
         }
 
+        val appRunDir = File(context.filesDir, "termux_runs/$runId").apply { mkdirs() }
+
         // Stage 5: SD 1.5 Scene Images + Thumbnail
         val scenePaths: JSONArray
-        val thumbnailPath: String
+        var thumbnailPath: String
         if (ckpt.has("scene_paths") && ckpt.has("thumbnail_path")) {
             scenePaths = ckpt.optJSONArray("scene_paths") ?: JSONArray()
-            thumbnailPath = ckpt.optString("thumbnail_path")
+            val ckptThumb = ckpt.optString("thumbnail_path")
+            thumbnailPath = if (!File(ckptThumb).exists() && ckptThumb.startsWith("/data/data/com.termux")) {
+                bridgeClient.downloadOutputFile(bridgeUrl, ckptThumb, File(appRunDir, "thumbnail_final.jpg"))
+                    .getOrNull()?.absolutePath ?: ckptThumb
+            } else {
+                ckptThumb
+            }
             log(runId, PipelineStage.IMAGES, "INFO", "Skipped Stage 5 (loaded ${scenePaths.length()} scene images from checkpoint).")
         } else {
             if (cancelRequested.get()) return cancelRun(runId, onStageChanged)
@@ -287,10 +342,16 @@ class SequentialPipelineOrchestrator(
                 .put("thumbnail_overlay_text", script.thumbnailOverlayText)
                 .put("accent_hex", settings.thumbnailAccentHex)
             val imgRes = bridgeClient.postStage(bridgeUrl, "/images", imgPayload).getOrElse {
-                return handleStageError(runId, PipelineStage.IMAGES, it.message ?: "Image generation failed", onStageChanged)
+                return handleStageError(runId, PipelineStage.IMAGES, it.message ?: "Image generation failed", onStageChanged, settings)
             }
             scenePaths = imgRes.optJSONArray("scene_paths") ?: JSONArray()
-            thumbnailPath = imgRes.optString("thumbnail_path")
+            val remoteThumb = imgRes.optString("thumbnail_path")
+            val syncedThumb = bridgeClient.downloadOutputFile(
+                bridgeUrl,
+                remoteThumb,
+                File(appRunDir, "thumbnail_final.jpg"),
+            ).getOrNull()
+            thumbnailPath = syncedThumb?.absolutePath ?: remoteThumb
             ckpt.put("scene_paths", scenePaths)
             ckpt.put("thumbnail_path", thumbnailPath)
             preferences.saveCheckpoint(PipelineStage.IMAGES.name, ckpt.toString())
@@ -299,9 +360,15 @@ class SequentialPipelineOrchestrator(
         }
 
         // Stage 6: FFmpeg Ken Burns + Crossfade + Grain + Loudnorm Render
-        val videoPath: String
+        var videoPath: String
         if (ckpt.has("video_path") && ckpt.optString("video_path").isNotBlank()) {
-            videoPath = ckpt.optString("video_path")
+            val ckptVideo = ckpt.optString("video_path")
+            videoPath = if (!File(ckptVideo).exists() && ckptVideo.startsWith("/data/data/com.termux")) {
+                bridgeClient.downloadOutputFile(bridgeUrl, ckptVideo, File(appRunDir, "short_final.mp4"))
+                    .getOrElse { ckptVideo.let { _ -> return failRun(runId, PipelineStage.RENDER, "Unable to sync checkpoint MP4: ${it.message}", onStageChanged) } }.absolutePath
+            } else {
+                ckptVideo
+            }
             log(runId, PipelineStage.RENDER, "INFO", "Skipped Stage 6 (loaded rendered MP4 from checkpoint).")
         } else {
             if (cancelRequested.get()) return cancelRun(runId, onStageChanged)
@@ -312,12 +379,20 @@ class SequentialPipelineOrchestrator(
                 .put("srt_path", srtPath)
                 .put("bgm_path", settings.customBgmPath)
             val renderRes = bridgeClient.postStage(bridgeUrl, "/render", renderPayload).getOrElse {
-                return handleStageError(runId, PipelineStage.RENDER, it.message ?: "FFmpeg render failed", onStageChanged)
+                return handleStageError(runId, PipelineStage.RENDER, it.message ?: "FFmpeg render failed", onStageChanged, settings)
             }
-            videoPath = renderRes.optString("video_path")
+            val remoteVideo = renderRes.optString("video_path")
+            val syncedMp4 = bridgeClient.downloadOutputFile(
+                bridgeUrl,
+                remoteVideo,
+                File(appRunDir, "short_final.mp4"),
+            ).getOrElse { syncErr ->
+                return failRun(runId, PipelineStage.RENDER, "Rendered in Termux, but file copy to app failed: ${syncErr.message}", onStageChanged)
+            }
+            videoPath = syncedMp4.absolutePath
             ckpt.put("video_path", videoPath)
             preferences.saveCheckpoint(PipelineStage.RENDER.name, ckpt.toString())
-            log(runId, PipelineStage.RENDER, "INFO", "Rendered final MP4: $videoPath (${renderRes.optDouble("duration_sec")}s)")
+            log(runId, PipelineStage.RENDER, "INFO", "Rendered & synced 1080×1920 MP4: $videoPath (${renderRes.optDouble("duration_sec")}s)")
         }
 
         // Stage 7: YouTube OAuth 2.0 Upload & Scheduling
@@ -487,19 +562,27 @@ class SequentialPipelineOrchestrator(
             timeZone = TimeZone.getTimeZone("UTC")
         }.format(Date(publishAtMillis))
 
-        val cleanTags = script.tags.split(",")
-            .map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .take(20)
+        val cleanTags = buildList {
+            var charBudget = 0
+            for (raw in script.tags.split(",")) {
+                val clean = raw.trim().removePrefix("#").replace("<", "").replace(">", "")
+                if (clean.isNotBlank() && charBudget + clean.length + 2 <= 420) {
+                    add(clean)
+                    charBudget += clean.length + 2
+                }
+            }
+        }
 
-        val descText = if (script.description.contains(script.hashtags)) script.description.trim()
+        val descBase = if (script.description.contains(script.hashtags)) script.description.trim()
         else "${script.description.trim()}\n\n${script.hashtags.trim()}"
+        val descText = descBase.replace("<", "").replace(">", "").take(4500)
+        val safeTitle = script.title.replace("<", "").replace(">", "").trim().take(70)
 
         val metadata = JSONObject()
             .put(
                 "snippet",
                 JSONObject()
-                    .put("title", script.title.trim().take(70))
+                    .put("title", safeTitle)
                     .put("description", descText)
                     .put("tags", JSONArray(cleanTags))
                     .put("categoryId", categoryId),
@@ -556,12 +639,22 @@ class SequentialPipelineOrchestrator(
         stage: PipelineStage,
         message: String,
         onStageChanged: (PipelineStage) -> Unit,
+        settings: AutomationSettings? = null,
     ): OrchestratorResult {
-        return if (cancelRequested.get() || message.contains("Cancelled by user", ignoreCase = true)) {
-            cancelRun(runId, onStageChanged)
-        } else {
-            failRun(runId, stage, message, onStageChanged)
+        if (cancelRequested.get() || message.contains("Cancelled by user", ignoreCase = true)) {
+            return cancelRun(runId, onStageChanged)
         }
+        // Self-healing: if Termux fails in Research..Render (not Upload) and Auto-Self-Heal is ON, recover seamlessly into Native Inbuilt pipeline!
+        if (settings != null && settings.autoSelfHealEnabled && stage != PipelineStage.UPLOAD) {
+            log(
+                runId,
+                stage,
+                "WARN",
+                "Auto-Self-Heal recovered from ${stage.label} failure ($message) -> completing video via Inbuilt + Studio AI engine!",
+            )
+            return runInbuiltNativePipeline(settings, onStageChanged)
+        }
+        return failRun(runId, stage, message, onStageChanged)
     }
 
     private suspend fun cancelRun(runId: String, onStageChanged: (PipelineStage) -> Unit): OrchestratorResult.Cancelled {
@@ -649,14 +742,34 @@ class SequentialPipelineOrchestrator(
         }
         log(runId, PipelineStage.SCRIPT, "INFO", "Ready script: \"${script.title}\" (${script.scenePrompts.size} scenes, Part2=${script.isPartTwo})")
 
-        // Stage 3: Android Built-In TextToSpeech WAV Voiceover
+        // Stage 3: ElevenLabs (if key configured) -> Android Built-In Neural TextToSpeech WAV Voiceover
         if (cancelRequested.get()) return cancelRun(runId, onStageChanged)
-        notifyStage(onStageChanged, PipelineStage.VOICE, "Synthesizing voiceover (${settings.languageMode}) via Android TTS...")
-        val voice = nativeEngine.synthesizeVoiceover(runDir, script.narrationScript, settings.languageMode)
-        if (!voice.warning.isNullOrBlank()) {
-            log(runId, PipelineStage.VOICE, "WARN", voice.warning)
-        } else {
-            log(runId, PipelineStage.VOICE, "INFO", "Android TTS voiceover saved (${voice.durationMs / 1000.0}s): ${voice.wavFile.name}")
+        notifyStage(onStageChanged, PipelineStage.VOICE, "Synthesizing voiceover (${settings.languageMode})...")
+        val voice = run {
+            if (studioClient != null && settings.elevenLabsApiKey.isNotBlank()) {
+                val elFile = File(runDir, "elevenlabs_voice.wav")
+                val elRes = studioClient.synthesizeElevenLabsWav(
+                    apiKey = settings.elevenLabsApiKey,
+                    voiceId = settings.elevenLabsVoiceId,
+                    text = script.narrationScript,
+                    outWavFile = elFile,
+                )
+                if (elRes.isSuccess) {
+                    val info = NativeScriptAndCaptions.readWavInfo(elFile)
+                    val durMs = ((info?.durationSec ?: 15.0) * 1000.0).toLong().coerceAtLeast(3_000L)
+                    log(runId, PipelineStage.VOICE, "INFO", "ElevenLabs studio voiceover ready (${durMs / 1000.0}s)")
+                    return@run NativeShortsEngine.VoiceResult(wavFile = elFile, durationMs = durMs)
+                } else {
+                    log(runId, PipelineStage.VOICE, "WARN", "ElevenLabs fallback (${elRes.exceptionOrNull()?.message}) — using Android Neural TTS.")
+                }
+            }
+            val ttsVoice = nativeEngine.synthesizeVoiceover(runDir, script.narrationScript, settings.languageMode)
+            if (!ttsVoice.warning.isNullOrBlank()) {
+                log(runId, PipelineStage.VOICE, "WARN", ttsVoice.warning)
+            } else {
+                log(runId, PipelineStage.VOICE, "INFO", "Android TTS voiceover saved (${ttsVoice.durationMs / 1000.0}s): ${ttsVoice.wavFile.name}")
+            }
+            ttsVoice
         }
 
         // Stage 4: Duration-Synced SRT Captions
@@ -667,16 +780,33 @@ class SequentialPipelineOrchestrator(
         srtFile.writeText(NativeScriptAndCaptions.formatSrt(cues))
         log(runId, PipelineStage.CAPTIONS, "INFO", "Generated ${cues.size} synced caption cues -> ${srtFile.name}")
 
-        // Stage 5: 6 Procedural Vertical 9:16 Scenes + 1280x720 Thumbnail
+        // Stage 5: Higgsfield AI (if API keys configured) -> Procedural Vertical 9:16 Scenes + 1280x720 Thumbnail
         if (cancelRequested.get()) return cancelRun(runId, onStageChanged)
-        notifyStage(onStageChanged, PipelineStage.IMAGES, "Drawing 6 vertical scenes & HD thumbnail...")
-        val sceneFiles = nativeEngine.renderSceneFrames(
-            runDir = runDir,
-            niche = settings.contentNiche,
-            title = script.title,
-            scenePrompts = script.scenePrompts,
-            accentHex = settings.thumbnailAccentHex,
-        )
+        notifyStage(onStageChanged, PipelineStage.IMAGES, "Creating vertical scenes & viral thumbnail...")
+        val hfScenes = if (studioClient != null && settings.higgsfieldApiKey.isNotBlank() && settings.higgsfieldApiSecret.isNotBlank()) {
+            studioClient.generateHiggsfieldScenes(
+                keyId = settings.higgsfieldApiKey,
+                keySecret = settings.higgsfieldApiSecret,
+                prompts = script.scenePrompts,
+                visualStyle = settings.visualStyle,
+                outDir = runDir,
+            ).onFailure { err ->
+                log(runId, PipelineStage.IMAGES, "WARN", "Higgsfield skipped (${err.message}) — auto-healing with Inbuilt HD scenes.")
+            }.getOrNull()
+        } else null
+
+        val sceneFiles = if (!hfScenes.isNullOrEmpty()) {
+            log(runId, PipelineStage.IMAGES, "INFO", "Generated ${hfScenes.size} Higgsfield studio scenes.")
+            hfScenes
+        } else {
+            nativeEngine.renderSceneFrames(
+                runDir = runDir,
+                niche = settings.contentNiche,
+                title = script.title,
+                scenePrompts = script.scenePrompts,
+                accentHex = settings.thumbnailAccentHex,
+            )
+        }
         val thumbFile = thumbnailRenderer.renderThumbnail(
             overlayText = script.thumbnailOverlayText.ifBlank { script.title.take(20) },
             sourceImagePath = sceneFiles.firstOrNull()?.absolutePath,

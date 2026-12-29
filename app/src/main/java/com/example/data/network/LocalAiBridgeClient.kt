@@ -147,7 +147,82 @@ class LocalAiBridgeClient(baseClient: OkHttpClient) {
     suspend fun unloadActiveModel(baseUrl: String): Result<JSONObject> =
         postStage(baseUrl, "/unload", JSONObject())
 
+    suspend fun uploadVoiceWav(baseUrl: String, runId: String, wavBytes: ByteArray): Result<JSONObject> =
+        postStage(
+            baseUrl,
+            "/voice/upload_wav",
+            JSONObject()
+                .put("run_id", runId)
+                .put("wav_b64", android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)),
+        )
+
+    suspend fun downloadOutputFile(baseUrl: String, remotePath: String, destFile: java.io.File): Result<java.io.File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val encoded = java.net.URLEncoder.encode(remotePath, "UTF-8")
+                val req = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/files/download?path=$encoded")
+                    .get()
+                    .build()
+                pipelineClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("File sync failed (${resp.code})")
+                    val body = resp.body ?: error("Empty file response")
+                    destFile.parentFile?.mkdirs()
+                    body.byteStream().use { input ->
+                        destFile.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    }
+                    require(destFile.exists() && destFile.length() > 0L) { "Synced file is empty" }
+                    destFile
+                }
+            }
+        }
+
     suspend fun runResearch(baseUrl: String, query: String = "viral youtube shorts"): Result<JSONArray> =
         postStage(baseUrl, "/research", JSONObject().put("query", query).put("max_results", 8))
             .map { it.optJSONArray("trending") ?: JSONArray() }
+
+    suspend fun sendChat(baseUrl: String, prompt: String, diagnosticsContext: String): Result<String> =
+        postStage(
+            baseUrl,
+            "/chat",
+            JSONObject()
+                .put("prompt", prompt)
+                .put("diagnostics_context", diagnosticsContext),
+        ).map { it.optString("reply") }
+
+    suspend fun scanChannelClips(baseUrl: String, channelUrl: String, maxResults: Int = 10): Result<JSONArray> =
+        postStage(
+            baseUrl,
+            "/clips/channel",
+            JSONObject()
+                .put("channel_url", channelUrl)
+                .put("max_results", maxResults),
+        ).map { it.optJSONArray("videos") ?: JSONArray() }
+
+    suspend fun processAutoClip(
+        baseUrl: String,
+        videoUrl: String,
+        durationSec: Int,
+        ratio: String,
+        quality: String,
+        filterName: String,
+        transitionName: String,
+        burnCaptions: Boolean,
+        niche: String,
+    ): Result<JSONObject> =
+        postStage(
+            baseUrl,
+            "/clips/process",
+            JSONObject()
+                .put("video_url", videoUrl)
+                .put("duration_sec", durationSec)
+                .put("ratio", ratio)
+                .put("quality", quality)
+                .put("filter_name", filterName)
+                .put("transition_name", transitionName)
+                .put("burn_captions", burnCaptions)
+                .put("niche", niche),
+        )
 }

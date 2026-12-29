@@ -5,13 +5,27 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.docs.AppSelfAuditItem
+import com.example.data.engine.AutoClipsEngine
+import com.example.data.engine.ChannelSeoKit
+import com.example.data.engine.ClipFilter
+import com.example.data.engine.ClipQuality
+import com.example.data.engine.ClipRatio
+import com.example.data.engine.ClipStartOffset
+import com.example.data.engine.ClipTransition
+import com.example.data.engine.CopilotFixAction
 import com.example.data.engine.FixActionTarget
 import com.example.data.engine.LiveDiagnosticsEngine
 import com.example.data.engine.LiveTelemetrySnapshot
 import com.example.data.engine.OrchestratorResult
+import com.example.data.engine.PhotoCropAspect
+import com.example.data.engine.ScannedChannelVideo
 import com.example.data.engine.TermuxAutomationManager
+import com.example.data.engine.TermuxConsoleBus
 import com.example.data.engine.TermuxLaunchResult
 import com.example.data.engine.TermuxReadiness
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.ClipQueueEntity
 import com.example.data.local.ModelAssetEntity
 import com.example.data.local.PipelineLogEntity
 import com.example.data.local.PipelineRunEntity
@@ -21,9 +35,14 @@ import com.example.data.model.VideoScriptJson
 import com.example.data.model.VideoScriptValidator
 import com.example.data.network.BridgeHealthStatus
 import com.example.data.network.OAuthClientConfig
+import com.example.data.preferences.AppThemeMode
 import com.example.data.preferences.AutomationSettings
+import com.example.data.preferences.EngineMode
 import com.example.data.repository.AutomationRepository
+import com.example.data.security.AdminAuthManager
 import com.example.ui.components.InfoGuideTopic
+import com.example.ui.screens.StorageFootprint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,9 +50,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class MainTransientState(
-    val selectedTab: Int = 0,
+    val studioTab: Int = 0, // 0: Copilot, 1: Auto Clips, 2: Queue & Auto, 3: AI Agent, 4: Settings
+    val selectedTab: Int = 0, // Premium Vault 6-tab index (0..5)
+    val isPremiumUnlocked: Boolean = false,
+    val showPremiumVault: Boolean = false,
+    val showAdminAuthDialog: Boolean = false,
+    val adminAuthError: String? = null,
     val showTutorialOverlay: Boolean = false,
     val showAboutScreen: Boolean = false,
     val showNicheDialog: Boolean = false,
@@ -61,6 +87,29 @@ data class MainTransientState(
     val termuxReadiness: TermuxReadiness = TermuxReadiness(installed = false, runCommandPermissionGranted = false),
     val termuxStatusMessage: String? = null,
     val showTermuxUnlockHelper: Boolean = false,
+    // Copilot Studio state
+    val isChatBusy: Boolean = false,
+    val selectedPhotoUri: Uri? = null,
+    val editedPhotoPath: String? = null,
+    val photoEditSummary: String? = null,
+    val isPhotoBusy: Boolean = false,
+    val selectedPdfUri: Uri? = null,
+    val generatedPdfPath: String? = null,
+    val generatedPdfPreviewPath: String? = null,
+    val pdfSummary: String? = null,
+    val isPdfBusy: Boolean = false,
+    // Auto Clips Studio state
+    val isClipBusy: Boolean = false,
+    val clipStatusMessage: String? = null,
+    val scannedChannelVideos: List<ScannedChannelVideo> = emptyList(),
+    val activeGeneratedClip: ClipQueueEntity? = null,
+    val latestChannelSeoKit: ChannelSeoKit? = null,
+    val pendingExportClipPath: String? = null,
+    val pendingExportClipFileName: String? = null,
+    // Settings, Storage & Diagnostics state
+    val storageFootprint: StorageFootprint = StorageFootprint(),
+    val selfAuditResults: List<AppSelfAuditItem> = emptyList(),
+    val pendingBugReportExport: Boolean = false,
 )
 
 class MainViewModel(
@@ -82,6 +131,12 @@ class MainViewModel(
     val runs: StateFlow<List<PipelineRunEntity>> = repository.runs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val clipQueue: StateFlow<List<ClipQueueEntity>> = repository.clipQueue
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val chatMessages: StateFlow<List<ChatMessageEntity>> = repository.chatMessages
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _transient = MutableStateFlow(MainTransientState())
     val transient: StateFlow<MainTransientState> = _transient.asStateFlow()
 
@@ -90,15 +145,9 @@ class MainViewModel(
 
     init {
         refreshStorageAndBridge()
+        // Note: Tutorial overlay is gated inside Premium Vault rather than popping on frontline studio screen!
         viewModelScope.launch {
-            repository.settings.collect { s ->
-                if (!initialTutorialChecked) {
-                    initialTutorialChecked = true
-                    if (!s.tutorialCompleted) {
-                        _transient.value = _transient.value.copy(showTutorialOverlay = true)
-                    }
-                }
-            }
+            repository.settings.collect { /* keep reactive settings warm */ }
         }
         // Lifecycle-aware polling: saves battery by pausing when app goes to background
         viewModelScope.launch {
@@ -238,10 +287,78 @@ class MainViewModel(
         }
     }
 
+    fun selectStudioTab(index: Int) {
+        val next = index.coerceIn(0, 4)
+        _transient.value = _transient.value.copy(
+            studioTab = next,
+            showAboutScreen = false,
+        )
+        if (next == 4) refreshStorageFootprint()
+    }
+
     fun selectTab(index: Int) {
         _transient.value = _transient.value.copy(
             selectedTab = index.coerceIn(0, 5),
             showAboutScreen = false,
+        )
+    }
+
+    // --- Premium Vault & Admin/Biometric Gate ---
+
+    fun openPremiumPressed() {
+        if (_transient.value.isPremiumUnlocked) {
+            _transient.value = _transient.value.copy(showPremiumVault = true)
+        } else {
+            _transient.value = _transient.value.copy(
+                showAdminAuthDialog = true,
+                adminAuthError = null,
+            )
+        }
+    }
+
+    fun dismissAdminAuthDialog() {
+        _transient.value = _transient.value.copy(
+            showAdminAuthDialog = false,
+            adminAuthError = null,
+        )
+    }
+
+    fun attemptAdminLogin(email: String, password: String) {
+        if (AdminAuthManager.verifyCredentials(email, password)) {
+            _transient.value = _transient.value.copy(
+                isPremiumUnlocked = true,
+                showAdminAuthDialog = false,
+                showPremiumVault = true,
+                adminAuthError = null,
+                statusBanner = "Premium Admin Vault unlocked!",
+            )
+        } else {
+            _transient.value = _transient.value.copy(
+                adminAuthError = "Invalid admin email or password.",
+            )
+        }
+    }
+
+    fun onBiometricUnlockSucceeded() {
+        _transient.value = _transient.value.copy(
+            isPremiumUnlocked = true,
+            showAdminAuthDialog = false,
+            showPremiumVault = true,
+            adminAuthError = null,
+            statusBanner = "Unlocked via Biometric authentication!",
+        )
+    }
+
+    fun onAdminAuthError(message: String) {
+        _transient.value = _transient.value.copy(adminAuthError = message)
+    }
+
+    fun exitPremiumVault(lockSession: Boolean = false) {
+        _transient.value = _transient.value.copy(
+            showPremiumVault = false,
+            showAboutScreen = false,
+            isPremiumUnlocked = if (lockSession) false else _transient.value.isPremiumUnlocked,
+            statusBanner = if (lockSession) "Premium Vault locked." else null,
         )
     }
 
@@ -282,6 +399,10 @@ class MainViewModel(
 
     fun clearBanner() {
         _transient.value = _transient.value.copy(statusBanner = null)
+    }
+
+    fun showToastBanner(message: String) {
+        _transient.value = _transient.value.copy(statusBanner = message)
     }
 
     fun formatBytes(bytes: Long): String = repository.downloader.formatBytes(bytes)
@@ -348,6 +469,50 @@ class MainViewModel(
             _transient.value = _transient.value.copy(
                 statusBanner = "Preferred upload time updated to %02d:%02d".format(hour, minute),
             )
+        }
+    }
+
+    fun applyMasterPrompt(prompt: String, runFirstVideoNow: Boolean = false) {
+        if (prompt.isBlank()) {
+            _transient.value = _transient.value.copy(statusBanner = "Enter a prompt describing your month automation plan first.")
+            return
+        }
+        viewModelScope.launch {
+            val plan = repository.applyMasterPrompt(prompt)
+            _transient.value = _transient.value.copy(
+                previewScript = VideoScriptValidator.sampleSchemaTemplate(plan.niche, plan.visualStyle),
+                statusBanner = "AI Agent Configured & Scheduled: ${plan.summary}",
+            )
+            if (runFirstVideoNow && !_transient.value.isPipelineRunning) {
+                runPipelineNow(resumeCheckpoint = false)
+            }
+        }
+    }
+
+    fun updateCampaignSchedule(campaignDays: Int, startDateMillis: Long, resetProgress: Boolean = false) {
+        viewModelScope.launch {
+            repository.updateCampaignSchedule(campaignDays, startDateMillis, resetProgress)
+            val label = if (campaignDays == 0) "Continuous" else "$campaignDays days"
+            _transient.value = _transient.value.copy(statusBanner = "Campaign duration updated: $label")
+        }
+    }
+
+    fun updateStudioAiConfig(
+        elevenLabsApiKey: String,
+        elevenLabsVoiceId: String,
+        higgsfieldApiKey: String,
+        higgsfieldApiSecret: String,
+        autoSelfHealEnabled: Boolean,
+    ) {
+        viewModelScope.launch {
+            repository.updateStudioAiConfig(
+                elevenLabsApiKey = elevenLabsApiKey,
+                elevenLabsVoiceId = elevenLabsVoiceId,
+                higgsfieldApiKey = higgsfieldApiKey,
+                higgsfieldApiSecret = higgsfieldApiSecret,
+                autoSelfHealEnabled = autoSelfHealEnabled,
+            )
+            _transient.value = _transient.value.copy(statusBanner = "Studio AI & Auto-Self-Heal settings saved!")
         }
     }
 
@@ -644,6 +809,497 @@ class MainViewModel(
 
     fun closeScriptPreview() {
         _transient.value = _transient.value.copy(exportedScriptName = null, exportedScriptPreview = null)
+    }
+
+    // --- Copilot Studio: AI Chat, Prompt-Fix, Photo Editor, PDF Studio ---
+
+    fun sendCopilotChat(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isBlank() || _transient.value.isChatBusy) return
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(isChatBusy = true)
+            val reply = repository.sendCopilotMessage(
+                prompt = clean,
+                bridgeHealth = _transient.value.bridgeHealth,
+                consoleState = TermuxConsoleBus.state.value,
+            )
+            _transient.value = _transient.value.copy(isChatBusy = false)
+            // If user explicitly asked to fix/repair something, apply safe auto-fixes right away
+            if (clean.lowercase().contains("fix") && reply.suggestedAction != CopilotFixAction.NONE) {
+                executeCopilotFix(reply.suggestedAction)
+            }
+        }
+    }
+
+    fun clearCopilotChat() {
+        viewModelScope.launch { repository.clearChatHistory() }
+    }
+
+    fun executeCopilotFix(action: CopilotFixAction) {
+        val ctx = contextRef
+        viewModelScope.launch {
+            when (action) {
+                CopilotFixAction.SWITCH_HYBRID_AUTO -> {
+                    repository.setEngineMode(EngineMode.AUTO)
+                    _transient.value = _transient.value.copy(statusBanner = "Fixed: Switched Engine Mode -> Hybrid Auto!")
+                }
+                CopilotFixAction.ENABLE_SELF_HEAL -> {
+                    repository.setSelfHealEnabled(true)
+                    repository.setEngineMode(EngineMode.AUTO)
+                    _transient.value = _transient.value.copy(statusBanner = "Fixed: Auto-Self-Heal + Hybrid Auto enabled!")
+                }
+                CopilotFixAction.CLEAR_CHECKPOINT -> {
+                    repository.clearCheckpoint()
+                    _transient.value = _transient.value.copy(statusBanner = "Fixed: Cleared stuck checkpoint!")
+                }
+                CopilotFixAction.START_TERMUX_BRIDGE -> {
+                    if (ctx != null) {
+                        val res = TermuxAutomationManager.autoStartBridge(ctx)
+                        handleTermuxLaunchResult(res)
+                    }
+                }
+                CopilotFixAction.RUN_FULL_TERMUX_SETUP -> {
+                    if (ctx != null) {
+                        val res = TermuxAutomationManager.runFullAutoSetup(ctx)
+                        handleTermuxLaunchResult(res)
+                    }
+                }
+                CopilotFixAction.DOWNLOAD_BEST_AGENT -> setupBestFreeAiAgent()
+                CopilotFixAction.OPEN_YOUTUBE_OAUTH -> {
+                    selectTab(5)
+                    if (_transient.value.isPremiumUnlocked) {
+                        _transient.value = _transient.value.copy(showPremiumVault = true)
+                        showInfoGuide(InfoGuideTopic.YOUTUBE_OAUTH)
+                    } else {
+                        openPremiumPressed()
+                        _transient.value = _transient.value.copy(
+                            statusBanner = "Unlock Premium Vault to connect YouTube OAuth in Setup tab.",
+                        )
+                    }
+                }
+                CopilotFixAction.OPEN_PREMIUM_VAULT -> openPremiumPressed()
+                CopilotFixAction.NONE -> Unit
+            }
+        }
+    }
+
+    fun setSelectedPhotoUri(uri: Uri?) {
+        _transient.value = _transient.value.copy(selectedPhotoUri = uri, editedPhotoPath = null, photoEditSummary = null)
+    }
+
+    fun resetPhotoEdit() {
+        _transient.value = _transient.value.copy(
+            editedPhotoPath = null,
+            photoEditSummary = null,
+            statusBanner = "Reset to original photo.",
+        )
+    }
+
+    fun applyPhotoEditPrompt(
+        prompt: String,
+        cropAspect: PhotoCropAspect = PhotoCropAspect.ORIGINAL,
+        rotateDegrees: Int = 0,
+    ) {
+        val uri = _transient.value.selectedPhotoUri ?: run {
+            _transient.value = _transient.value.copy(statusBanner = "Pick a photo first to edit.")
+            return
+        }
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(isPhotoBusy = true)
+            val res = repository.editPhotoWithPrompt(uri, prompt, cropAspect, rotateDegrees)
+            _transient.value = _transient.value.copy(
+                isPhotoBusy = false,
+                editedPhotoPath = res.getOrNull()?.outputFile?.absolutePath,
+                photoEditSummary = res.getOrNull()?.appliedSummary,
+                statusBanner = res.fold(
+                    onSuccess = { "Photo edited: ${it.appliedSummary}" },
+                    onFailure = { "Photo edit failed: ${it.message}" },
+                ),
+            )
+            refreshStorageFootprint()
+        }
+    }
+
+    fun setSelectedPdfUri(uri: Uri?) {
+        _transient.value = _transient.value.copy(selectedPdfUri = uri)
+    }
+
+    fun generatePdfFromPrompt(title: String, body: String) {
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(isPdfBusy = true)
+            val res = repository.createPdfWithPrompt(title, body)
+            _transient.value = _transient.value.copy(
+                isPdfBusy = false,
+                generatedPdfPath = res.getOrNull()?.outputFile?.absolutePath,
+                generatedPdfPreviewPath = res.getOrNull()?.previewBitmapFile?.absolutePath,
+                pdfSummary = res.getOrNull()?.summary,
+                statusBanner = res.fold(
+                    onSuccess = { it.summary },
+                    onFailure = { "PDF creation failed: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    fun editPickedPdfWithPrompt(note: String, watermark: String) {
+        val uri = _transient.value.selectedPdfUri ?: run {
+            _transient.value = _transient.value.copy(statusBanner = "Pick an existing PDF first.")
+            return
+        }
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(isPdfBusy = true)
+            val res = repository.editPdfWithPrompt(uri, note, watermark)
+            _transient.value = _transient.value.copy(
+                isPdfBusy = false,
+                generatedPdfPath = res.getOrNull()?.outputFile?.absolutePath,
+                generatedPdfPreviewPath = res.getOrNull()?.previewBitmapFile?.absolutePath,
+                pdfSummary = res.getOrNull()?.summary,
+                statusBanner = res.fold(
+                    onSuccess = { it.summary },
+                    onFailure = { "PDF edit failed: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    // --- Auto Clips Studio, Clip Queue & Random Niche Auto-Pilot ---
+
+    fun scanChannelForClips(channelUrl: String) {
+        val clean = channelUrl.trim()
+        if (clean.isBlank() || _transient.value.isClipBusy) return
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(
+                isClipBusy = true,
+                clipStatusMessage = "Scanning viral videos on channel...",
+            )
+            val res = repository.scanChannelForClips(clean)
+            _transient.value = _transient.value.copy(
+                isClipBusy = false,
+                scannedChannelVideos = res.getOrDefault(emptyList()),
+                clipStatusMessage = res.fold(
+                    onSuccess = { "Found ${it.size} viral videos. Tap any to auto-clip <=60s!" },
+                    onFailure = { it.message ?: "Channel scan failed" },
+                ),
+                statusBanner = res.fold(
+                    onSuccess = { "Loaded ${it.size} viral channel videos" },
+                    onFailure = { it.message ?: "Channel scan failed" },
+                ),
+            )
+        }
+    }
+
+    fun processVideoClipUrl(
+        videoUrl: String,
+        durationSec: Int,
+        ratio: ClipRatio,
+        quality: ClipQuality,
+        filter: ClipFilter,
+        transition: ClipTransition,
+        burnCaptions: Boolean,
+        nicheHint: String,
+        startOffset: ClipStartOffset = ClipStartOffset.AUTO,
+    ) {
+        val clean = videoUrl.trim()
+        if (clean.isBlank() || _transient.value.isClipBusy) return
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(
+                isClipBusy = true,
+                clipStatusMessage = "Extracting viral ${durationSec}s clip (${ratio.value} ${quality.value} • ${filter.value}) + SEO...",
+            )
+            val res = repository.generateClipFromLink(
+                url = clean,
+                durationSec = durationSec,
+                ratio = ratio,
+                quality = quality,
+                filter = filter,
+                transition = transition,
+                burnCaptions = burnCaptions,
+                nicheHint = nicheHint,
+                startOffset = startOffset,
+            )
+            _transient.value = _transient.value.copy(
+                isClipBusy = false,
+                activeGeneratedClip = res.getOrNull(),
+                clipStatusMessage = res.fold(
+                    onSuccess = { "Clip ready! Preview video & SEO below, then Approve Upload or Schedule." },
+                    onFailure = { "Clip failed: ${it.message}" },
+                ),
+                statusBanner = res.fold(
+                    onSuccess = { "Viral clip created & saved to Queue!" },
+                    onFailure = { "Clip failed: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    fun processLocalVideoClip(
+        uri: Uri,
+        durationSec: Int,
+        ratio: ClipRatio,
+        quality: ClipQuality,
+        filter: ClipFilter,
+        transition: ClipTransition,
+        nicheHint: String,
+        startOffset: ClipStartOffset = ClipStartOffset.AUTO,
+    ) {
+        if (_transient.value.isClipBusy) return
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(
+                isClipBusy = true,
+                clipStatusMessage = "Trimming up to ${durationSec}s (${startOffset.label}) & generating viral thumbnail + SEO...",
+            )
+            val res = repository.generateClipFromLocalVideo(
+                uri = uri,
+                durationSec = durationSec,
+                ratio = ratio,
+                quality = quality,
+                filter = filter,
+                transition = transition,
+                nicheHint = nicheHint,
+                startOffset = startOffset,
+            )
+            _transient.value = _transient.value.copy(
+                isClipBusy = false,
+                activeGeneratedClip = res.getOrNull(),
+                clipStatusMessage = res.fold(
+                    onSuccess = { "Local MP4 clipped (${it.durationSec}s) & saved!" },
+                    onFailure = { "Local clip failed: ${it.message}" },
+                ),
+                statusBanner = res.fold(
+                    onSuccess = { "Clip trimmed & saved!" },
+                    onFailure = { "Local clip failed: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    fun updateActiveOrQueuedClip(clip: ClipQueueEntity, showBanner: Boolean = true) {
+        viewModelScope.launch {
+            repository.saveOrScheduleClip(clip)
+            if (_transient.value.activeGeneratedClip?.id == clip.id) {
+                _transient.value = _transient.value.copy(activeGeneratedClip = clip)
+            }
+            if (showBanner) {
+                _transient.value = _transient.value.copy(
+                    statusBanner = if (clip.status == "SCHEDULED") "Clip scheduled in Auto Queue!" else "Clip SEO saved!",
+                )
+            }
+        }
+    }
+
+    fun approveAndUploadClip(clip: ClipQueueEntity) {
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(
+                isClipBusy = true,
+                statusBanner = "Uploading \"${clip.title}\" to YouTube...",
+            )
+            repository.saveOrScheduleClip(clip)
+            val res = repository.uploadQueuedClip(clip)
+            _transient.value = _transient.value.copy(
+                isClipBusy = false,
+                statusBanner = res.fold(
+                    onSuccess = { "Approved & Uploaded to YouTube: $it" },
+                    onFailure = { "Upload blocked: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    fun deleteQueuedClip(clip: ClipQueueEntity) {
+        viewModelScope.launch {
+            repository.deleteQueuedClip(clip)
+            if (_transient.value.activeGeneratedClip?.id == clip.id) {
+                _transient.value = _transient.value.copy(activeGeneratedClip = null)
+            }
+            _transient.value = _transient.value.copy(statusBanner = "Removed clip from Queue")
+        }
+    }
+
+    fun configureRandomAutoPilot(
+        enabled: Boolean,
+        hour: Int,
+        minute: Int,
+        ratio: ClipRatio,
+        quality: ClipQuality,
+        customNiche: String = "",
+    ) {
+        viewModelScope.launch {
+            val kit = repository.configureRandomAutoPilot(enabled, hour, minute, ratio, quality, customNiche)
+            _transient.value = _transient.value.copy(
+                latestChannelSeoKit = kit,
+                statusBanner = if (enabled) "Random Viral Auto-Pilot armed for %02d:%02d daily!".format(hour, minute)
+                else "Channel SEO Kit (${kit.niche}) updated!",
+            )
+        }
+    }
+
+    fun runRandomViralCycleNow() {
+        if (_transient.value.isClipBusy) return
+        viewModelScope.launch {
+            _transient.value = _transient.value.copy(
+                isClipBusy = true,
+                clipStatusMessage = "Random Auto-Pilot: Setting up niche SEO, hunting viral video & clipping...",
+            )
+            val res = repository.runRandomViralCycleNow()
+            _transient.value = _transient.value.copy(
+                isClipBusy = false,
+                activeGeneratedClip = res.getOrNull(),
+                clipStatusMessage = res.fold(
+                    onSuccess = { "Random Viral Clip Ready: ${it.title}" },
+                    onFailure = { "Random Cycle failed: ${it.message}" },
+                ),
+                statusBanner = res.fold(
+                    onSuccess = { "Random Auto-Pilot completed: ${it.title}" },
+                    onFailure = { "Random Cycle failed: ${it.message}" },
+                ),
+            )
+        }
+    }
+
+    // --- One-Tap Best Free AI Agent Installer & Self-Wiring ---
+
+    fun setupBestFreeAiAgent() {
+        val ctx = contextRef
+        viewModelScope.launch {
+            repository.setSelfHealEnabled(true)
+            repository.setEngineMode(EngineMode.AUTO)
+
+            if (ctx != null && _transient.value.termuxReadiness.installed && _transient.value.termuxReadiness.runCommandPermissionGranted) {
+                val res = TermuxAutomationManager.runFullAutoSetup(ctx)
+                handleTermuxLaunchResult(res)
+            }
+
+            // Queue Qwen 2.5 3B + Whisper Tiny + Piper EN automatically
+            val priorityIds = listOf("qwen_2_5_3b_q4", "whisper_tiny", "piper_voice_onnx", "piper_voice_config")
+            val currentModels = models.value
+            priorityIds.forEach { id ->
+                val m = currentModels.firstOrNull { it.id == id }
+                if (m != null && m.status != com.example.data.local.ModelStatus.VERIFIED.name) {
+                    repository.downloadModel(m)
+                }
+            }
+            _transient.value = _transient.value.copy(
+                statusBanner = "Auto-wiring Best Free AI Agent (Qwen + Whisper + Piper + Hybrid Self-Heal)!",
+            )
+        }
+    }
+
+    // --- Settings, Themes, Storage Footprint, Self-Audit & MP4 Export ---
+
+    fun selectAppTheme(mode: AppThemeMode) {
+        viewModelScope.launch {
+            repository.preferences.setAppThemeMode(mode)
+            _transient.value = _transient.value.copy(
+                statusBanner = "Theme activated: ${mode.title}",
+            )
+        }
+    }
+
+    fun toggleReducedMotion(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setReducedMotion(enabled)
+            _transient.value = _transient.value.copy(
+                statusBanner = if (enabled) "Reduced Motion ON — Smooth FPS boost active" else "Full Liquid Plasma animations restored",
+            )
+        }
+    }
+
+    fun toggleHaptics(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setHapticsEnabled(enabled)
+        }
+    }
+
+    fun toggleAdminBiometric(enabled: Boolean) {
+        if (!_transient.value.isPremiumUnlocked) return
+        viewModelScope.launch {
+            repository.preferences.setAdminBiometricEnabled(enabled)
+            _transient.value = _transient.value.copy(
+                statusBanner = if (enabled) "Vault Biometric unlock enabled" else "Vault restricted to Email/Password",
+            )
+        }
+    }
+
+    fun refreshStorageFootprint() {
+        viewModelScope.launch {
+            val fp = repository.computeStorageFootprint()
+            _transient.value = _transient.value.copy(storageFootprint = fp)
+        }
+    }
+
+    fun cleanTempCache() {
+        viewModelScope.launch {
+            val freed = repository.cleanTempCache()
+            val fp = repository.computeStorageFootprint()
+            _transient.value = _transient.value.copy(
+                storageFootprint = fp,
+                editedPhotoPath = null,
+                photoEditSummary = null,
+                generatedPdfPreviewPath = null,
+                statusBanner = "Cleaned scratch cache — freed ${formatBytes(freed)}!",
+            )
+        }
+    }
+
+    fun runAppSelfAudit() {
+        val ctx = contextRef
+        viewModelScope.launch {
+            val bioOk = ctx?.let {
+                AdminAuthManager.checkBiometricSupport(it) == AdminAuthManager.BiometricSupport.READY
+            } ?: false
+            val audit = repository.runAppSelfAudit(
+                bridgeOnline = _transient.value.bridgeHealth.online,
+                freeStorageBytes = _transient.value.freeStorageBytes,
+                biometricAvailable = bioOk,
+            )
+            _transient.value = _transient.value.copy(
+                selfAuditResults = audit,
+                statusBanner = "Self-Audit Complete: ${audit.count { it.passed }}/${audit.size} healthy",
+            )
+        }
+    }
+
+    fun requestExportClipMp4(clip: ClipQueueEntity) {
+        val src = File(clip.localVideoPath)
+        if (!src.exists()) {
+            _transient.value = _transient.value.copy(statusBanner = "Clip MP4 file is missing.")
+            return
+        }
+        val safeTitle = clip.title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(28).ifBlank { "viral_clip" }
+        _transient.value = _transient.value.copy(
+            pendingExportClipPath = src.absolutePath,
+            pendingExportClipFileName = "${safeTitle}_${System.currentTimeMillis()}.mp4",
+        )
+    }
+
+    fun clearPendingClipExport() {
+        _transient.value = _transient.value.copy(
+            pendingExportClipPath = null,
+            pendingExportClipFileName = null,
+        )
+    }
+
+    fun exportClipMp4ToUri(targetUri: Uri) {
+        val ctx = contextRef ?: return
+        val srcPath = _transient.value.pendingExportClipPath ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    File(srcPath).inputStream().use { input ->
+                        ctx.contentResolver.openOutputStream(targetUri)?.use { out -> input.copyTo(out) }
+                            ?: error("Could not open target MP4 file.")
+                    }
+                }
+            }
+            _transient.value = _transient.value.copy(
+                pendingExportClipPath = null,
+                pendingExportClipFileName = null,
+                statusBanner = res.fold(
+                    onSuccess = { "Clip MP4 saved to your device!" },
+                    onFailure = { "MP4 export failed: ${it.message}" },
+                ),
+            )
+        }
     }
 
     class Factory(private val repository: AutomationRepository) : ViewModelProvider.Factory {

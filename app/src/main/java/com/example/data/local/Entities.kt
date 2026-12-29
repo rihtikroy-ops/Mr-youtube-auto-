@@ -92,3 +92,37 @@ data class PipelineRunEntity(
     val selectedTitle: String = "",
     val isPartTwo: Boolean = false,
 )
+
+@Entity(tableName = "clip_queue")
+data class ClipQueueEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceUrl: String = "",
+    val sourceChannel: String = "",
+    val title: String,
+    val description: String,
+    val tags: String,
+    val hashtags: String,
+    val thumbnailPrompt: String = "",
+    val localVideoPath: String = "",
+    val localThumbnailPath: String = "",
+    val ratio: String = "9:16",
+    val quality: String = "1080p",
+    val filterName: String = "Cinematic",
+    val transitionName: String = "Fade",
+    val durationSec: Int = 60,
+    val scheduledAtMillis: Long = 0L,
+    val status: String = "SAVED", // SAVED, SCHEDULED, UPLOADED, FAILED
+    val isRandomAuto: Boolean = false,
+    val youtubeVideoId: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "chat_messages")
+data class ChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val role: String, // USER, ASSISTANT, SYSTEM_FIX
+    val text: String,
+    val attachmentType: String = "NONE", // NONE, IMAGE, PDF, FIX_ACTION
+    val attachmentPath: String = "",
+    val timestampMillis: Long = System.currentTimeMillis(),
+)

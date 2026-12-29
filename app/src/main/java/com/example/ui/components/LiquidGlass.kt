@@ -73,32 +73,52 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.data.preferences.AppThemeMode
+import com.example.ui.theme.AppThemePalette
+import com.example.ui.theme.LocalAppPalette
 import com.example.ui.theme.NeonCrimson
 import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.NeonMint
 import com.example.ui.theme.NeonViolet
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.VoidBlack
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
+private fun resolvePrimaryAccent(requested: Color, palette: AppThemePalette): Color = when {
+    requested == Color.Unspecified -> palette.primary
+    palette.mode != AppThemeMode.LIQUID_OBSIDIAN && requested == NeonCyan -> palette.primary
+    palette.mode != AppThemeMode.LIQUID_OBSIDIAN && requested == NeonViolet -> palette.tertiary
+    else -> requested
+}
+
+private fun resolveSecondaryAccent(requested: Color, palette: AppThemePalette): Color = when {
+    requested == Color.Unspecified -> palette.secondary
+    palette.mode != AppThemeMode.LIQUID_OBSIDIAN && requested == NeonCrimson -> palette.secondary
+    palette.mode != AppThemeMode.LIQUID_OBSIDIAN && requested == NeonCyan -> palette.primary
+    palette.mode != AppThemeMode.LIQUID_OBSIDIAN && requested == NeonViolet -> palette.tertiary
+    else -> requested
+}
+
 /**
- * Interactive real-time liquid plasma background with organic metaball drift
- * and touch ripple fluid response.
+ * Interactive real-time liquid plasma background with organic metaball drift,
+ * Hacker Terminal coordinate grid (when Hacker theme is active), touch ripple,
+ * and Reduced Motion battery-saver mode for faster, cooler UI rendering.
  */
 @Composable
 fun LiquidPlasmaBackground(
     modifier: Modifier = Modifier,
     intensity: Float = 1f,
+    reducedMotion: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    var timeSec by remember { mutableFloatStateOf(0f) }
+    val palette = LocalAppPalette.current
+    var timeSec by remember { mutableFloatStateOf(1.2f) }
     var touchPoint by remember { mutableStateOf<Offset?>(null) }
     var rippleAge by remember { mutableFloatStateOf(10f) }
+    val reusableWavePath = remember { Path() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { nanos ->
@@ -115,8 +135,9 @@ fun LiquidPlasmaBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(VoidBlack)
-            .pointerInput(Unit) {
+            .background(palette.voidBg)
+            .pointerInput(reducedMotion) {
+                if (reducedMotion) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     touchPoint = down.position
@@ -137,90 +158,94 @@ fun LiquidPlasmaBackground(
             val h = size.height
             val t = timeSec
 
-            // Deep base obsidian atmospheric wash
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF04060F), Color(0xFF080B18), Color(0xFF05040E)),
+                    colors = listOf(palette.bgWashTop, palette.bgWashMid, palette.bgWashBot),
                 ),
             )
 
-            // Fluid orbiting metaball plasma blobs
-            val blobs = listOf(
-                Triple(
-                    Offset(
-                        w * (0.22f + 0.14f * sin(t * 0.42f)),
-                        h * (0.18f + 0.08f * cos(t * 0.35f)),
-                    ),
-                    w * 0.62f,
-                    NeonCyan.copy(alpha = 0.22f * intensity),
-                ),
-                Triple(
-                    Offset(
-                        w * (0.82f + 0.12f * cos(t * 0.37f)),
-                        h * (0.34f + 0.11f * sin(t * 0.49f)),
-                    ),
-                    w * 0.58f,
-                    NeonCrimson.copy(alpha = 0.20f * intensity),
-                ),
-                Triple(
-                    Offset(
-                        w * (0.45f + 0.18f * sin(t * 0.28f + 1.4f)),
-                        h * (0.68f + 0.10f * cos(t * 0.31f)),
-                    ),
-                    w * 0.68f,
-                    NeonViolet.copy(alpha = 0.21f * intensity),
-                ),
-                Triple(
-                    Offset(
-                        w * (0.18f + 0.10f * cos(t * 0.51f + 0.7f)),
-                        h * (0.86f + 0.06f * sin(t * 0.41f)),
-                    ),
-                    w * 0.45f,
-                    NeonMint.copy(alpha = 0.11f * intensity),
-                ),
-            )
-
-            blobs.forEach { (center, radius, color) ->
-                val repulsedCenter = touchPoint?.let { tp ->
-                    val dx = center.x - tp.x
-                    val dy = center.y - tp.y
-                    val dist = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
-                    val push = if (dist < w * 0.48f) (1f - dist / (w * 0.48f)) * 55f else 0f
-                    Offset(center.x + (dx / dist) * push, center.y + (dy / dist) * push)
-                } ?: center
-
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color, Color.Transparent),
-                        center = repulsedCenter,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = repulsedCenter,
-                )
-            }
-
-            // Subtle flowing neon caustic wave ribbons across the glass substrate
-            val wavePath = Path().apply {
-                val baseY = h * 0.52f
-                moveTo(0f, baseY)
-                var x = 0f
-                while (x <= w + 40f) {
-                    val y = baseY +
-                        sin(x * 0.006f + t * 0.9f) * 38f +
-                        cos(x * 0.011f - t * 0.6f) * 18f
-                    lineTo(x, y)
-                    x += 40f
+            // Hacker Terminal cyber matrix grid overlay
+            if (palette.isTerminalGrid) {
+                val gridStep = 44.dp.toPx()
+                val gridColor = palette.primary.copy(alpha = 0.07f)
+                var gx = 0f
+                while (gx <= w) {
+                    drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+                    gx += gridStep
+                }
+                var gy = 0f
+                while (gy <= h) {
+                    drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                    gy += gridStep
+                }
+                if (!reducedMotion) {
+                    val scanY = ((t * 95f) % (h + 120f)) - 60f
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                palette.primary.copy(alpha = 0.09f),
+                                Color.Transparent,
+                            ),
+                            startY = scanY - 60f,
+                            endY = scanY + 60f,
+                        ),
+                        topLeft = Offset(0f, (scanY - 60f).coerceAtLeast(0f)),
+                        size = Size(w, 120f),
+                    )
                 }
             }
+
+            // Fluid orbiting metaball plasma blobs (drawn inline with zero per-frame collections where idle)
+            drawPlasmaBlob(
+                center = Offset(w * (0.22f + 0.14f * sin(t * 0.42f)), h * (0.18f + 0.08f * cos(t * 0.35f))),
+                radius = w * 0.62f,
+                color = palette.primary.copy(alpha = 0.21f * intensity),
+                touchPoint = touchPoint,
+                maxWidth = w,
+            )
+            drawPlasmaBlob(
+                center = Offset(w * (0.82f + 0.12f * cos(t * 0.37f)), h * (0.34f + 0.11f * sin(t * 0.49f))),
+                radius = w * 0.58f,
+                color = palette.secondary.copy(alpha = 0.19f * intensity),
+                touchPoint = touchPoint,
+                maxWidth = w,
+            )
+            drawPlasmaBlob(
+                center = Offset(w * (0.45f + 0.18f * sin(t * 0.28f + 1.4f)), h * (0.68f + 0.10f * cos(t * 0.31f))),
+                radius = w * 0.68f,
+                color = palette.tertiary.copy(alpha = 0.18f * intensity),
+                touchPoint = touchPoint,
+                maxWidth = w,
+            )
+            drawPlasmaBlob(
+                center = Offset(w * (0.18f + 0.10f * cos(t * 0.51f + 0.7f)), h * (0.86f + 0.06f * sin(t * 0.41f))),
+                radius = w * 0.45f,
+                color = palette.mint.copy(alpha = 0.11f * intensity),
+                touchPoint = touchPoint,
+                maxWidth = w,
+            )
+
+            // Reused wave ribbon Path (zero Path allocation per frame)
+            reusableWavePath.reset()
+            val baseY = h * 0.52f
+            reusableWavePath.moveTo(0f, baseY)
+            var x = 0f
+            while (x <= w + 40f) {
+                val y = baseY +
+                    sin(x * 0.006f + t * 0.9f) * 36f +
+                    cos(x * 0.011f - t * 0.6f) * 16f
+                reusableWavePath.lineTo(x, y)
+                x += 40f
+            }
             drawPath(
-                path = wavePath,
+                path = reusableWavePath,
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        NeonCyan.copy(alpha = 0.0f),
-                        NeonCyan.copy(alpha = 0.16f * intensity),
-                        NeonCrimson.copy(alpha = 0.15f * intensity),
-                        NeonViolet.copy(alpha = 0.0f),
+                        palette.primary.copy(alpha = 0.0f),
+                        palette.primary.copy(alpha = 0.16f * intensity),
+                        palette.secondary.copy(alpha = 0.14f * intensity),
+                        palette.tertiary.copy(alpha = 0.0f),
                     ),
                 ),
                 style = Stroke(width = 3f, cap = StrokeCap.Round),
@@ -228,18 +253,18 @@ fun LiquidPlasmaBackground(
 
             // Interactive fluid ripple on touch
             touchPoint?.let { tp ->
-                if (rippleAge < 1.3f) {
+                if (!reducedMotion && rippleAge < 1.3f) {
                     val progress = (rippleAge / 1.3f).coerceIn(0f, 1f)
                     val rippleRadius = 24f + progress * w * 0.45f
                     val alpha = (1f - progress) * 0.35f
                     drawCircle(
-                        color = NeonCyan.copy(alpha = alpha),
+                        color = palette.primary.copy(alpha = alpha),
                         radius = rippleRadius,
                         center = tp,
                         style = Stroke(width = (1f - progress) * 6f + 1f),
                     )
                     drawCircle(
-                        color = NeonCrimson.copy(alpha = alpha * 0.6f),
+                        color = palette.secondary.copy(alpha = alpha * 0.6f),
                         radius = rippleRadius * 0.72f,
                         center = tp,
                         style = Stroke(width = 2f),
@@ -251,6 +276,32 @@ fun LiquidPlasmaBackground(
     }
 }
 
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPlasmaBlob(
+    center: Offset,
+    radius: Float,
+    color: Color,
+    touchPoint: Offset?,
+    maxWidth: Float,
+) {
+    val repulsedCenter = touchPoint?.let { tp ->
+        val dx = center.x - tp.x
+        val dy = center.y - tp.y
+        val dist = hypot(dx, dy).coerceAtLeast(1f)
+        val push = if (dist < maxWidth * 0.48f) (1f - dist / (maxWidth * 0.48f)) * 55f else 0f
+        Offset(center.x + (dx / dist) * push, center.y + (dy / dist) * push)
+    } ?: center
+
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(color, Color.Transparent),
+            center = repulsedCenter,
+            radius = radius,
+        ),
+        radius = radius,
+        center = repulsedCenter,
+    )
+}
+
 /**
  * Translucent Liquid Glass container with animated neon sweeping edge glow,
  * specular top glass reflection, and spring tactile press physics.
@@ -259,13 +310,17 @@ fun LiquidPlasmaBackground(
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 24.dp,
-    accentPrimary: Color = NeonCyan,
-    accentSecondary: Color = NeonCrimson,
+    accentPrimary: Color = Color.Unspecified,
+    accentSecondary: Color = Color.Unspecified,
     borderWidth: Dp = 1.4.dp,
     fillAlpha: Float = 0.56f,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val palette = LocalAppPalette.current
+    val resolvedPrimary = resolvePrimaryAccent(accentPrimary, palette)
+    val resolvedSecondary = resolveSecondaryAccent(accentSecondary, palette)
+
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -288,7 +343,7 @@ fun LiquidGlassCard(
     val clickMod = if (onClick != null) {
         Modifier.clickable(
             interactionSource = interactionSource,
-            indication = ripple(color = accentPrimary.copy(alpha = 0.35f)),
+            indication = ripple(color = resolvedPrimary.copy(alpha = 0.35f)),
             onClick = onClick,
         )
     } else {
@@ -305,31 +360,29 @@ fun LiquidGlassCard(
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF0E162B).copy(alpha = fillAlpha + 0.14f),
-                        Color(0xFF090E1D).copy(alpha = fillAlpha),
-                        Color(0xFF140D22).copy(alpha = fillAlpha + 0.06f),
+                        palette.cardTop.copy(alpha = (fillAlpha + 0.14f).coerceAtMost(0.98f)),
+                        palette.cardMid.copy(alpha = fillAlpha.coerceAtMost(0.96f)),
+                        palette.cardBot.copy(alpha = (fillAlpha + 0.06f).coerceAtMost(0.98f)),
                     ),
                 ),
             )
             .drawWithContent {
                 drawContent()
                 val cr = cornerRadius.toPx()
-                // Specular top curved glass sheen
                 drawRoundRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.13f), Color.Transparent),
+                        colors = listOf(Color.White.copy(alpha = if (palette.isTerminalGrid) 0.08f else 0.13f), Color.Transparent),
                         startY = 0f,
                         endY = size.height * 0.35f,
                     ),
                     cornerRadius = CornerRadius(cr, cr),
                 )
-                // Moving liquid neon edge rim
                 val rimBrush = Brush.linearGradient(
                     colors = listOf(
-                        accentPrimary.copy(alpha = 0.85f),
-                        Color.White.copy(alpha = 0.32f),
-                        accentSecondary.copy(alpha = 0.82f),
-                        accentPrimary.copy(alpha = 0.35f),
+                        resolvedPrimary.copy(alpha = 0.85f),
+                        Color.White.copy(alpha = 0.28f),
+                        resolvedSecondary.copy(alpha = 0.82f),
+                        resolvedPrimary.copy(alpha = 0.35f),
                     ),
                     start = Offset(size.width * (shimmerShift - 0.6f), 0f),
                     end = Offset(size.width * (shimmerShift + 0.6f), size.height),
@@ -359,6 +412,7 @@ fun LiquidAutomationOrb(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalAppPalette.current
     val transition = rememberInfiniteTransition(label = "orb_physics")
     val wavePhase by transition.animateFloat(
         initialValue = 0f,
@@ -379,7 +433,7 @@ fun LiquidAutomationOrb(
         label = "liquid_level",
     )
     val primaryGlow by animateColorAsState(
-        targetValue = if (isActive) NeonMint else NeonCyan,
+        targetValue = if (isActive) palette.mint else palette.primary,
         animationSpec = tween(500),
         label = "orb_glow",
     )
@@ -390,6 +444,9 @@ fun LiquidAutomationOrb(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "orb_scale",
     )
+    val spherePath = remember { Path() }
+    val backWave = remember { Path() }
+    val frontWave = remember { Path() }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -412,7 +469,6 @@ fun LiquidAutomationOrb(
             val center = Offset(radius, radius)
             val innerR = radius - 14f
 
-            // Outer ambient neon halo
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(primaryGlow.copy(alpha = if (isActive) 0.35f else 0.22f), Color.Transparent),
@@ -423,65 +479,57 @@ fun LiquidAutomationOrb(
                 center = center,
             )
 
-            // Inner obsidian glass body
             drawCircle(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF101933), Color(0xFF060914)),
+                    colors = listOf(palette.cardTop, palette.voidBg),
                 ),
                 radius = innerR,
                 center = center,
             )
 
-            // Clip to sphere and render sloshing dual liquid waves
-            val spherePath = Path().apply {
-                addOval(androidx.compose.ui.geometry.Rect(center - Offset(innerR, innerR), Size(innerR * 2, innerR * 2)))
-            }
+            spherePath.reset()
+            spherePath.addOval(androidx.compose.ui.geometry.Rect(center - Offset(innerR, innerR), Size(innerR * 2, innerR * 2)))
             clipPath(spherePath) {
                 val liquidTop = center.y + innerR - (innerR * 2f * liquidLevel)
 
-                // Back darker wave
-                val backWave = Path().apply {
-                    moveTo(0f, size.height)
-                    var x = 0f
-                    while (x <= size.width + 10f) {
-                        val y = liquidTop - 8f + sin((x / size.width) * 2f * PI + wavePhase + 1.8f).toFloat() * 14f
-                        lineTo(x, y)
-                        x += 12f
-                    }
-                    lineTo(size.width, size.height)
-                    close()
+                backWave.reset()
+                backWave.moveTo(0f, size.height)
+                var x = 0f
+                while (x <= size.width + 10f) {
+                    val y = liquidTop - 8f + sin((x / size.width) * 2f * PI + wavePhase + 1.8f).toFloat() * 14f
+                    backWave.lineTo(x, y)
+                    x += 12f
                 }
+                backWave.lineTo(size.width, size.height)
+                backWave.close()
                 drawPath(
                     path = backWave,
                     brush = Brush.verticalGradient(
-                        colors = listOf(NeonViolet.copy(alpha = 0.65f), NeonCrimson.copy(alpha = 0.55f)),
+                        colors = listOf(palette.tertiary.copy(alpha = 0.65f), palette.secondary.copy(alpha = 0.55f)),
                         startY = liquidTop,
                         endY = size.height,
                     ),
                 )
 
-                // Front bright neon wave
-                val frontWave = Path().apply {
-                    moveTo(0f, size.height)
-                    var x = 0f
-                    while (x <= size.width + 10f) {
-                        val y = liquidTop + sin((x / size.width) * 2f * PI + wavePhase).toFloat() * 12f
-                        lineTo(x, y)
-                        x += 12f
-                    }
-                    lineTo(size.width, size.height)
-                    close()
+                frontWave.reset()
+                frontWave.moveTo(0f, size.height)
+                x = 0f
+                while (x <= size.width + 10f) {
+                    val y = liquidTop + sin((x / size.width) * 2f * PI + wavePhase).toFloat() * 12f
+                    frontWave.lineTo(x, y)
+                    x += 12f
                 }
+                frontWave.lineTo(size.width, size.height)
+                frontWave.close()
                 drawPath(
                     path = frontWave,
                     brush = Brush.verticalGradient(
-                        colors = listOf(primaryGlow.copy(alpha = 0.72f), Color(0xFF093A5C).copy(alpha = 0.85f)),
+                        colors = listOf(primaryGlow.copy(alpha = 0.72f), palette.cardBot.copy(alpha = 0.88f)),
                         startY = liquidTop,
                         endY = size.height,
                     ),
                 )
 
-                // Rising liquid micro-bubbles
                 for (i in 0 until 6) {
                     val norm = ((wavePhase / (2f * PI.toFloat())) + i * 0.17f) % 1f
                     val bx = center.x + sin(i * 2.1f + wavePhase) * innerR * 0.45f
@@ -496,7 +544,6 @@ fun LiquidAutomationOrb(
                 }
             }
 
-            // Glass specular crescent highlight
             drawArc(
                 brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.48f), Color.Transparent)),
                 startAngle = 205f,
@@ -507,10 +554,9 @@ fun LiquidAutomationOrb(
                 style = Stroke(width = 6f, cap = StrokeCap.Round),
             )
 
-            // Rotating neon energy rim arcs
             drawArc(
                 brush = Brush.sweepGradient(
-                    colors = listOf(primaryGlow, NeonCrimson, NeonViolet, primaryGlow),
+                    colors = listOf(primaryGlow, palette.secondary, palette.tertiary, primaryGlow),
                     center = center,
                 ),
                 startAngle = ringRotation,
@@ -536,13 +582,13 @@ fun LiquidAutomationOrb(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
+                color = palette.textPrimary,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (isActive) NeonMint else NeonCyan,
+                color = if (isActive) palette.mint else palette.primary,
             )
         }
     }
@@ -557,11 +603,15 @@ fun LiquidNeonButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    accentStart: Color = NeonCyan,
-    accentEnd: Color = NeonCrimson,
+    accentStart: Color = Color.Unspecified,
+    accentEnd: Color = Color.Unspecified,
     enabled: Boolean = true,
     testTag: String? = null,
 ) {
+    val palette = LocalAppPalette.current
+    val resolvedStart = resolvePrimaryAccent(accentStart, palette)
+    val resolvedEnd = resolveSecondaryAccent(accentEnd, palette)
+
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -585,31 +635,31 @@ fun LiquidNeonButton(
             .clip(shape)
             .background(
                 Brush.horizontalGradient(
-                    colors = listOf(accentStart.copy(alpha = 0.24f), accentEnd.copy(alpha = 0.24f)),
+                    colors = listOf(resolvedStart.copy(alpha = 0.24f), resolvedEnd.copy(alpha = 0.24f)),
                 ),
             )
             .border(
                 width = 1.5.dp,
-                brush = Brush.horizontalGradient(colors = listOf(accentStart, accentEnd)),
+                brush = Brush.horizontalGradient(colors = listOf(resolvedStart, resolvedEnd)),
                 shape = shape,
             )
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
-                indication = ripple(color = accentStart.copy(alpha = 0.45f)),
+                indication = ripple(color = resolvedStart.copy(alpha = 0.45f)),
                 onClick = onClick,
             )
             .padding(horizontal = 20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             if (icon != null) {
-                Icon(imageVector = icon, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                Icon(imageVector = icon, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
             }
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary,
+                color = palette.textPrimary,
                 maxLines = 1,
             )
         }
@@ -623,9 +673,13 @@ fun LiquidNeonButton(
 fun LiquidProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
-    startColor: Color = NeonCyan,
-    endColor: Color = NeonCrimson,
+    startColor: Color = Color.Unspecified,
+    endColor: Color = Color.Unspecified,
 ) {
+    val palette = LocalAppPalette.current
+    val resolvedStart = resolvePrimaryAccent(startColor, palette)
+    val resolvedEnd = resolveSecondaryAccent(endColor, palette)
+
     val animProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = tween(420, easing = FastOutSlowInEasing),
@@ -650,14 +704,13 @@ fun LiquidProgressBar(
         if (fillW > 2f) {
             drawRoundRect(
                 brush = Brush.horizontalGradient(
-                    colors = listOf(startColor, endColor, startColor),
+                    colors = listOf(resolvedStart, resolvedEnd, resolvedStart),
                     startX = -size.width * flow,
                     endX = size.width * (2f - flow),
                 ),
                 size = Size(fillW, size.height),
                 cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
             )
-            // Glowing liquid tip droplet
             drawCircle(
                 color = Color.White.copy(alpha = 0.85f),
                 radius = size.height * 0.42f,
@@ -686,6 +739,7 @@ fun LiquidBottomBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalAppPalette.current
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -695,9 +749,9 @@ fun LiquidBottomBar(
         LiquidGlassCard(
             cornerRadius = 28.dp,
             borderWidth = 1.2.dp,
-            fillAlpha = 0.72f,
-            accentPrimary = NeonCyan,
-            accentSecondary = NeonCrimson,
+            fillAlpha = 0.78f,
+            accentPrimary = palette.primary,
+            accentSecondary = palette.secondary,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(68.dp),
@@ -708,9 +762,10 @@ fun LiquidBottomBar(
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
+                val safeIndex = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
                 val tabWidth = maxWidth / items.size
                 val indicatorOffset by animateDpAsState(
-                    targetValue = tabWidth * selectedIndex,
+                    targetValue = tabWidth * safeIndex,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioLowBouncy,
                         stiffness = Spring.StiffnessMediumLow,
@@ -718,7 +773,6 @@ fun LiquidBottomBar(
                     label = "liquid_tab_pill",
                 )
 
-                // Sliding liquid neon capsule indicator
                 Box(
                     modifier = Modifier
                         .offset(x = indicatorOffset)
@@ -728,21 +782,21 @@ fun LiquidBottomBar(
                         .clip(RoundedCornerShape(22.dp))
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(NeonCyan.copy(alpha = 0.22f), NeonCrimson.copy(alpha = 0.18f)),
+                                colors = listOf(palette.primary.copy(alpha = 0.22f), palette.secondary.copy(alpha = 0.18f)),
                             ),
                         )
                         .border(
                             width = 1.dp,
-                            brush = Brush.horizontalGradient(listOf(NeonCyan.copy(alpha = 0.75f), NeonCrimson.copy(alpha = 0.65f))),
+                            brush = Brush.horizontalGradient(listOf(palette.primary.copy(alpha = 0.78f), palette.secondary.copy(alpha = 0.65f))),
                             shape = RoundedCornerShape(22.dp),
                         ),
                 )
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     items.forEachIndexed { idx, item ->
-                        val active = idx == selectedIndex
+                        val active = idx == safeIndex
                         val tint by animateColorAsState(
-                            targetValue = if (active) NeonCyan else TextMuted,
+                            targetValue = if (active) palette.primary else palette.textMuted,
                             animationSpec = tween(220),
                             label = "nav_tint",
                         )
@@ -754,7 +808,7 @@ fun LiquidBottomBar(
                                 .testTag(item.testTag)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = ripple(bounded = false, radius = 32.dp, color = NeonCyan.copy(alpha = 0.35f)),
+                                    indication = ripple(bounded = false, radius = 32.dp, color = palette.primary.copy(alpha = 0.35f)),
                                     onClick = { onSelect(idx) },
                                 ),
                         ) {
@@ -769,7 +823,7 @@ fun LiquidBottomBar(
                                 Text(
                                     text = item.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) TextPrimary else TextMuted,
+                                    color = if (active) palette.textPrimary else palette.textMuted,
                                     maxLines = 1,
                                 )
                             }
@@ -789,19 +843,21 @@ fun LiquidChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    accent: Color = NeonCyan,
+    accent: Color = Color.Unspecified,
     testTag: String? = null,
 ) {
+    val palette = LocalAppPalette.current
+    val resolvedAccent = resolvePrimaryAccent(accent, palette)
     val shape = RoundedCornerShape(50)
     val tagMod = if (testTag != null) Modifier.testTag(testTag) else Modifier
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifierMinChip(selected, accent, shape, tagMod, onClick),
+        modifier = modifierMinChip(selected, resolvedAccent, shape, tagMod, onClick),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) TextPrimary else TextMuted,
+            color = if (selected) palette.textPrimary else palette.textMuted,
             modifier = Modifier.padding(horizontal = 14.dp),
             maxLines = 1,
         )

@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # ==============================================================================
-# Mr YouTube Auto — Zero-Paid-API On-Device YouTube Shorts Installer (Termux)
-# Works for ANY user-configured channel niche. Runs strictly sequentially
-# so only one AI model is loaded in mobile RAM at a time.
+# Mr YouTube Auto — Zero-Broken-Package On-Device YouTube Shorts Installer
+# Works for ANY user-configured channel niche. Installs core CLI + mryt-cli,
+# builds llama.cpp / whisper.cpp / stable-diffusion.cpp safely, and runs Bridge.
 # ==============================================================================
 
 BASE_DIR="$HOME/mr_youtube_auto"
@@ -15,6 +15,7 @@ BGM_DIR="$ASSETS_DIR/bgm"
 BIN_DIR="$BASE_DIR/bin"
 LOCK_PID_FILE="$BASE_DIR/setup.pid"
 STATUS_JSON="$BASE_DIR/setup_status.json"
+PREFIX_DIR="${PREFIX:-/data/data/com.termux/files/usr}"
 CURRENT_STEP=0
 CURRENT_STEP_LABEL="Initializing"
 
@@ -50,7 +51,7 @@ if [ -f "$LOCK_PID_FILE" ]; then
   if [ -n "$EXISTING_PID" ] && [ "$EXISTING_PID" != "$$" ] && kill -0 "$EXISTING_PID" 2>/dev/null; then
     echo "ERROR: Setup is already running (PID: $EXISTING_PID)."
     echo "Switch to the active Termux session and wait for it to finish (do not tap RUN twice)."
-    echo "If it is stuck, press Ctrl+C there and run: rm -f \"$LOCK_PID_FILE\""
+    echo "If it is stuck, run: mryt-cli doctor"
     exit 2
   fi
 fi
@@ -80,8 +81,8 @@ mkdir -p "$MODELS_DIR" "$OUTPUT_DIR" "$BGM_DIR" "$BIN_DIR"
 
 CURRENT_STEP=2
 CURRENT_STEP_LABEL="Installing Termux packages"
-write_status "RUNNING" "Installing python, ffmpeg, git, cmake, clang"
-echo "[2/7] Installing Termux dependencies (python, ffmpeg, git, cmake, clang)..."
+write_status "RUNNING" "Installing core packages (python, ffmpeg, git, build tools)"
+echo "[2/7] Installing Termux core packages (python, ffmpeg, git, cmake, make, curl)..."
 export DEBIAN_FRONTEND=noninteractive
 
 # Check for another active apt/dpkg process before calling apt-get (avoids infinite lock loop)
@@ -112,7 +113,7 @@ done
 # Safely repair any previously interrupted package install
 dpkg --configure -a --force-confnew >/dev/null 2>&1 || true
 
-# Single update pass + targeted install (skips slow 75-package unrelated pkg upgrade stalls)
+# Single update pass + core package install (strictly Termux-verified packages only)
 if ! apt-get update -y -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60; then
   echo " -> Mirror check fallback via pkg update..."
   pkg update -y
@@ -120,26 +121,195 @@ fi
 apt-get install -y \
   -o Dpkg::Options::="--force-confnew" \
   -o DPkg::Lock::Timeout=60 \
-  python ffmpeg git cmake clang make curl wget libopenblas libwebp pkg-config termux-api
+  python ffmpeg git cmake clang make curl wget libopenblas pkg-config termux-api
+
+# Install optional mirror-dependent packages individually without failing setup if absent on a mirror
+for opt_pkg in libwebp libass espeak-ng espeak; do
+  if apt-get install -y -o Dpkg::Options::="--force-confnew" -o DPkg::Lock::Timeout=30 "$opt_pkg" >/dev/null 2>&1; then
+    echo " [OK] Optional package installed: $opt_pkg"
+  else
+    echo " [SKIP] Optional package unavailable on this mirror: $opt_pkg (safe to skip)"
+  fi
+done
+
+# Install default built-in CLI: mryt-cli
+cat > "$BIN_DIR/mryt-cli" <<'EOF_CLI'
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+BASE_DIR = Path(os.environ.get("MRYT_BASE_DIR", str(Path.home() / "mr_youtube_auto")))
+BRIDGE_URL = os.environ.get("MRYT_BRIDGE_URL", "http://127.0.0.1:8787").rstrip("/")
+PID_FILE = BASE_DIR / "bridge.pid"
+SETUP_PID = BASE_DIR / "setup.pid"
+ORCH_PATH = BASE_DIR / "orchestrator.py"
+
+
+def bridge_get(path: str, timeout: int = 4) -> dict:
+    with urllib.request.urlopen(f"{BRIDGE_URL}{path}", timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def bridge_post(path: str, payload: dict, timeout: int = 600) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{BRIDGE_URL}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def cmd_status(_args: argparse.Namespace) -> int:
+    print(f"Base dir : {BASE_DIR}")
+    try:
+        health = bridge_get("/health")
+        print("Bridge   : ONLINE", BRIDGE_URL)
+        print("Active   :", health.get("active_model"))
+        print("RAM (MB) :", health.get("ram"))
+        print("Models   :", json.dumps(health.get("paths", {}), indent=2))
+        return 0
+    except Exception as exc:
+        print(f"Bridge   : OFFLINE ({exc})")
+        return 1
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    print("Running mryt-cli auto-doctor...")
+    for lock in (SETUP_PID,):
+        if lock.exists():
+            lock.unlink(missing_ok=True)
+            print(" -> Cleared stale lock:", lock.name)
+    subprocess.run(["dpkg", "--configure", "-a"], check=False)
+    termux_props = Path.home() / ".termux" / "termux.properties"
+    termux_props.parent.mkdir(parents=True, exist_ok=True)
+    existing = termux_props.read_text(encoding="utf-8") if termux_props.exists() else ""
+    if "allow-external-apps" not in existing:
+        with open(termux_props, "a", encoding="utf-8") as fh:
+            fh.write("\nallow-external-apps = true\n")
+        subprocess.run(["termux-reload-settings"], check=False)
+        print(" -> Enabled allow-external-apps = true")
+    for name in ("ffmpeg", "git", "cmake", "python3", "yt-dlp"):
+        print(f" -> {name:10s}: {shutil.which(name) or 'MISSING'}")
+    sd_cache = BASE_DIR / "bin" / "stable-diffusion.cpp" / "build" / "CMakeCache.txt"
+    if sd_cache.exists() and "SD_WEBP" not in sd_cache.read_text(encoding="utf-8", errors="ignore"):
+        shutil.rmtree(sd_cache.parent, ignore_errors=True)
+        print(" -> Cleaned stale stable-diffusion.cpp CMake cache")
+    print("Doctor finished cleanly.")
+    return 0
+
+
+def cmd_bridge(args: argparse.Namespace) -> int:
+    action = args.action
+    if action in ("stop", "restart"):
+        if PID_FILE.exists():
+            try:
+                pid = int(PID_FILE.read_text().strip())
+                os.kill(pid, signal.SIGTERM)
+                print(f"Stopped bridge PID {pid}")
+            except Exception:
+                pass
+            PID_FILE.unlink(missing_ok=True)
+        if action == "stop":
+            return 0
+    if action in ("start", "restart"):
+        if not ORCH_PATH.exists():
+            print("orchestrator.py missing. Tap RUN Automatic Setup in app first.")
+            return 1
+        log_file = open(BASE_DIR / "bridge.log", "ab")
+        proc = subprocess.Popen(
+            [sys.executable, str(ORCH_PATH)],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        print(f"Started Mr YouTube Auto bridge (PID {proc.pid}) at {BRIDGE_URL}")
+        return 0
+    return cmd_status(args)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    try:
+        res = bridge_post("/research", {"query": f"{args.niche} youtube shorts viral", "max_results": 5})
+        trending = res.get("trending", [])
+        print(f"Trending found: {len(trending)}")
+        script_res = bridge_post("/script", {
+            "trending": trending,
+            "content_niche": args.niche,
+            "visual_style": args.style,
+            "language": args.lang,
+            "custom_instructions": args.prompt or "",
+        })
+        print(json.dumps(script_res.get("script", {}), indent=2, ensure_ascii=False))
+        return 0
+    except Exception as exc:
+        print("CLI run failed:", exc)
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="mryt-cli", description="Mr YouTube Auto Default CLI")
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("status", help="Show bridge & model readiness")
+    sub.add_parser("doctor", help="Auto-repair locks, CMake caches, and permissions")
+    b = sub.add_parser("bridge", help="Control local 127.0.0.1:8787 bridge")
+    b.add_argument("action", choices=["start", "stop", "restart", "status"])
+    r = sub.add_parser("run", help="Test AI research + Qwen script from terminal")
+    r.add_argument("--niche", default="AI & Future Tech")
+    r.add_argument("--style", default="Cinematic Realistic")
+    r.add_argument("--lang", default="ENGLISH", choices=["ENGLISH", "HINDI", "BILINGUAL"])
+    r.add_argument("--prompt", default="")
+    args = parser.parse_args()
+    if args.cmd == "status":
+        return cmd_status(args)
+    if args.cmd == "doctor":
+        return cmd_doctor(args)
+    if args.cmd == "bridge":
+        return cmd_bridge(args)
+    if args.cmd == "run":
+        return cmd_run(args)
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+EOF_CLI
+chmod +x "$BIN_DIR/mryt-cli"
+if [ -d "$PREFIX_DIR/bin" ]; then
+  ln -sf "$BIN_DIR/mryt-cli" "$PREFIX_DIR/bin/mryt-cli" || true
+fi
 
 CURRENT_STEP=3
 CURRENT_STEP_LABEL="Installing Python tools"
-write_status "RUNNING" "Installing yt-dlp, Pillow, requests, piper-tts"
-echo "[3/7] Installing yt-dlp, Pillow, requests, and piper-tts..."
+write_status "RUNNING" "Installing yt-dlp, Pillow, requests, higgsfield-client"
+echo "[3/7] Installing yt-dlp, Pillow, requests, optional higgsfield-client & piper-tts..."
 pip install --upgrade pip || true
 pip install -U yt-dlp pillow requests || true
-pip install piper-tts || echo "NOTE: Install piper binary release if pip wheel unavailable on your CPU arch."
+pip install -U higgsfield-client || true
+pip install piper-tts || echo "NOTE: piper-tts pip wheel unavailable on Android Bionic; app uses ElevenLabs API or Android Neural TTS sync seamlessly."
 
 CURRENT_STEP=4
 CURRENT_STEP_LABEL="Building llama.cpp"
 write_status "RUNNING" "Compiling llama-cli for ARM64 CPU"
 echo "[4/7] Building llama.cpp (ARM64 CPU optimized)..."
-if [ ! -x "$BIN_DIR/llama.cpp/build/bin/llama-cli" ]; then
+if [ ! -x "$BIN_DIR/llama.cpp/build/bin/llama-cli" ] && [ ! -x "$BIN_DIR/llama.cpp/build/bin/main" ]; then
   if [ ! -d "$BIN_DIR/llama.cpp" ]; then
     git clone --depth 1 https://github.com/ggerganov/llama.cpp "$BIN_DIR/llama.cpp"
   fi
   cmake -B "$BIN_DIR/llama.cpp/build" "$BIN_DIR/llama.cpp" -DCMAKE_BUILD_TYPE=Release
-  cmake --build "$BIN_DIR/llama.cpp/build" --target llama-cli -j"$(nproc)"
+  cmake --build "$BIN_DIR/llama.cpp/build" --target llama-cli -j"$(nproc)" || \
+    cmake --build "$BIN_DIR/llama.cpp/build" --target main -j"$(nproc)"
 else
   echo " [OK] llama-cli already compiled — skipping."
 fi
@@ -148,34 +318,50 @@ CURRENT_STEP=5
 CURRENT_STEP_LABEL="Building whisper.cpp"
 write_status "RUNNING" "Compiling whisper-cli"
 echo "[5/7] Building whisper.cpp..."
-if [ ! -x "$BIN_DIR/whisper.cpp/build/bin/whisper-cli" ]; then
+if [ ! -x "$BIN_DIR/whisper.cpp/build/bin/whisper-cli" ] && [ ! -x "$BIN_DIR/whisper.cpp/build/bin/main" ]; then
   if [ ! -d "$BIN_DIR/whisper.cpp" ]; then
     git clone --depth 1 https://github.com/ggerganov/whisper.cpp "$BIN_DIR/whisper.cpp"
   fi
   cmake -B "$BIN_DIR/whisper.cpp/build" "$BIN_DIR/whisper.cpp" -DCMAKE_BUILD_TYPE=Release
-  cmake --build "$BIN_DIR/whisper.cpp/build" --target whisper-cli -j"$(nproc)"
+  cmake --build "$BIN_DIR/whisper.cpp/build" --target whisper-cli -j"$(nproc)" || \
+    cmake --build "$BIN_DIR/whisper.cpp/build" --target main -j"$(nproc)"
 else
   echo " [OK] whisper-cli already compiled — skipping."
 fi
 
 CURRENT_STEP=6
 CURRENT_STEP_LABEL="Building stable-diffusion.cpp"
-write_status "RUNNING" "Compiling sd binary (system libwebp)"
+write_status "RUNNING" "Configuring & compiling sd-cli binary"
 echo "[6/7] Building stable-diffusion.cpp..."
-if [ ! -x "$BIN_DIR/stable-diffusion.cpp/build/bin/sd" ]; then
+if [ ! -x "$BIN_DIR/stable-diffusion.cpp/build/bin/sd-cli" ] && [ ! -x "$BIN_DIR/stable-diffusion.cpp/build/bin/sd" ]; then
   if [ ! -d "$BIN_DIR/stable-diffusion.cpp" ]; then
     git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp "$BIN_DIR/stable-diffusion.cpp"
+  else
+    git -C "$BIN_DIR/stable-diffusion.cpp" submodule update --init --recursive || true
   fi
-  if [ -d "$BIN_DIR/stable-diffusion.cpp/build" ] && ! grep -q 'SD_USE_SYSTEM_WEBP:BOOL=ON' "$BIN_DIR/stable-diffusion.cpp/build/CMakeCache.txt" 2>/dev/null; then
-    echo " -> Cleaning stale CMake cache so system libwebp is enabled..."
+  if pkg-config --exists libwebp 2>/dev/null || [ -f "$PREFIX_DIR/include/webp/encode.h" ]; then
+    WEBP_CMAKE_ARGS=(-DSD_WEBP=ON -DSD_USE_SYSTEM_WEBP=ON)
+    EXPECTED_FLAG='SD_USE_SYSTEM_WEBP:BOOL=ON'
+  else
+    WEBP_CMAKE_ARGS=(-DSD_WEBP=OFF)
+    EXPECTED_FLAG='SD_WEBP:BOOL=OFF'
+  fi
+  if [ -d "$BIN_DIR/stable-diffusion.cpp/build" ] && ! grep -q "$EXPECTED_FLAG" "$BIN_DIR/stable-diffusion.cpp/build/CMakeCache.txt" 2>/dev/null; then
+    echo " -> Cleaning stale CMake cache so ${WEBP_CMAKE_ARGS[*]} applies cleanly..."
     rm -rf "$BIN_DIR/stable-diffusion.cpp/build"
   fi
   cmake -B "$BIN_DIR/stable-diffusion.cpp/build" "$BIN_DIR/stable-diffusion.cpp" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DSD_USE_SYSTEM_WEBP=ON
-  cmake --build "$BIN_DIR/stable-diffusion.cpp/build" --target sd -j"$(nproc)"
+    "${WEBP_CMAKE_ARGS[@]}"
+  if ! cmake --build "$BIN_DIR/stable-diffusion.cpp/build" --target sd-cli -j"$(nproc)"; then
+    cmake --build "$BIN_DIR/stable-diffusion.cpp/build" --target sd -j"$(nproc)" || \
+      cmake --build "$BIN_DIR/stable-diffusion.cpp/build" -j"$(nproc)"
+  fi
+  if [ -x "$BIN_DIR/stable-diffusion.cpp/build/bin/sd-cli" ] && [ ! -e "$BIN_DIR/stable-diffusion.cpp/build/bin/sd" ]; then
+    ln -sf sd-cli "$BIN_DIR/stable-diffusion.cpp/build/bin/sd" || true
+  fi
 else
-  echo " [OK] sd already compiled — skipping."
+  echo " [OK] sd-cli already compiled — skipping."
 fi
 
 CURRENT_STEP=7
@@ -191,7 +377,7 @@ download_model() {
     echo " [OK] Already present: $label"
   else
     echo " -> Downloading $label"
-    curl -L --fail --retry 3 -C - -o "${dest}.part" "$url"
+    curl -L --fail --connect-timeout 20 --retry 3 -C - -o "${dest}.part" "$url"
     mv "${dest}.part" "$dest"
     echo " [OK] Saved $dest ($(du -h "$dest" | awk '{print $1}'))"
   fi
@@ -233,6 +419,7 @@ download_model \
   "Stable Diffusion 1.5 Quantized Q4_0 (~1.65 GB)"
 
 echo ""
+echo "Default CLI installed: mryt-cli (try: mryt-cli status | mryt-cli doctor)"
 echo "Optional: Place your royalty-free looping background track at:"
 echo "  $BGM_DIR/ambient_bgm.mp3"
 echo "=================================================="
@@ -251,5 +438,5 @@ if [ "$START_BRIDGE" = "1" ] && [ -f "$BASE_DIR/orchestrator.py" ]; then
   exec python3 "$BASE_DIR/orchestrator.py"
 else
   echo "Setup complete! Start the RAM-safe local bridge with:"
-  echo "  python3 $BASE_DIR/orchestrator.py"
+  echo "  mryt-cli bridge start"
 fi

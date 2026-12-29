@@ -141,7 +141,12 @@ object TermuxConsoleBus {
         errCode: Int,
         errMsg: String,
     ): TermuxFailureDiagnosis {
-        val hay = "$errMsg\n$stdout\n$stderr".lowercase(Locale.US)
+        // Ignore banner line "[2/7] Installing Termux dependencies (...)" when checking compiler failures
+        val filteredStdout = stdout.lineSequence()
+            .filterNot { it.contains("[2/7] Installing Termux") }
+            .joinToString("\n")
+        val hay = "$errMsg\n$filteredStdout\n$stderr".lowercase(Locale.US)
+        val missingPkgMatch = Regex("unable to locate package\\s+([a-z0-9._+-]+)").find(hay)
         return when {
             "allow-external-apps" in hay -> TermuxFailureDiagnosis(
                 title = "Termux blocked external app commands",
@@ -151,6 +156,13 @@ object TermuxConsoleBus {
                 title = "Termux apt/dpkg lock collision",
                 fix = "Close extra Termux sessions (or press Ctrl+C), run: pkill -x apt; pkill -x dpkg; dpkg --configure -a — then tap RUN once.",
             )
+            missingPkgMatch != null || "has no installation candidate" in hay -> {
+                val pkgName = missingPkgMatch?.groupValues?.getOrNull(1).orEmpty().ifBlank { "optional package" }
+                TermuxFailureDiagnosis(
+                    title = "Termux mirror missing '$pkgName' (EXIT 100)",
+                    fix = "Tap RUN Automatic Setup again — updated setup.sh skips unavailable optional packages like $pkgName automatically, or enable Auto-Self-Heal / Hybrid Auto.",
+                )
+            }
             exitCode == 2 && ("syntax error" in hay || "unexpected token" in hay || "&&" in hay) -> TermuxFailureDiagnosis(
                 title = "Shell command syntax error (EXIT 2)",
                 fix = "Update/reinstall the latest Mr YouTube Auto build where '& &&' is fixed, or switch to Hybrid Auto / Inbuilt Only mode.",
@@ -173,7 +185,11 @@ object TermuxConsoleBus {
             )
             "cpufeatures-webp" in hay || "cpu-features.c" in hay -> TermuxFailureDiagnosis(
                 title = "stable-diffusion.cpp missing Termux libwebp flag",
-                fix = "Tap RUN Automatic Setup again (updated setup.sh installs libwebp and compiles with -DSD_USE_SYSTEM_WEBP=ON).",
+                fix = "Tap RUN Automatic Setup again (updated setup.sh uses SD_USE_SYSTEM_WEBP=ON or disables WebP safely).",
+            )
+            "no rule to make target" in hay && "sd" in hay -> TermuxFailureDiagnosis(
+                title = "stable-diffusion.cpp renamed target to 'sd-cli'",
+                fix = "Tap RUN Update / Verify Setup once — updated setup.sh builds target 'sd-cli' automatically.",
             )
             "cmake" in hay || "clang" in hay || "make[" in hay -> TermuxFailureDiagnosis(
                 title = "Native build error (cmake/clang)",

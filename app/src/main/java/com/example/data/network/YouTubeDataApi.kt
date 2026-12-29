@@ -83,6 +83,23 @@ interface YouTubeDataApi {
         @Query("maxResults") maxResults: Int = 8,
     ): Response<YouTubeSearchResponse>
 
+    @GET("youtube/v3/channels")
+    suspend fun getChannelByHandle(
+        @Header("Authorization") bearer: String,
+        @Query("part") part: String = "snippet,statistics",
+        @Query("forHandle") forHandle: String,
+    ): Response<YouTubeChannelResponse>
+
+    @GET("youtube/v3/search")
+    suspend fun searchChannelVideos(
+        @Header("Authorization") bearer: String,
+        @Query("part") part: String = "snippet",
+        @Query("channelId") channelId: String,
+        @Query("type") type: String = "video",
+        @Query("order") order: String = "viewCount",
+        @Query("maxResults") maxResults: Int = 10,
+    ): Response<YouTubeSearchResponse>
+
     @GET("youtube/v3/videos")
     suspend fun getVideoStatistics(
         @Header("Authorization") bearer: String,
